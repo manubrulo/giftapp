@@ -225,6 +225,38 @@ function mediaMarktHost(hostname: string) {
   return host === 'mediamarkt.es' || host.endsWith('.mediamarkt.es');
 }
 
+function primarkHost(hostname: string) {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === 'primark.com' || host.endsWith('.primark.com');
+}
+
+function primarkImage(html: string) {
+  for (const match of html.matchAll(/<(?:img|source)\b[^>]*>/gi)) {
+    const attrs = attributes(match[0]);
+    const isGalleryImage = /(?:^|\s)ProductGallery-productImage(?:\s|$)/.test(attrs.class ?? '');
+    const candidates = [attrs.src, attrs['data-src'], attrs.srcset]
+      .filter((value): value is string => Boolean(value))
+      .flatMap(value => value.split(',').map(candidate => candidate.trim().split(/\s+/)[0]));
+    const candidate = candidates.find(value => {
+      try {
+        const url = new URL(value);
+        return url.protocol === 'https:'
+          && url.hostname.toLowerCase() === 'cdn.media.amplience.net'
+          && /^\/i\/primark\/\d{12}_\d{2}$/.test(url.pathname);
+      } catch { return false; }
+    });
+    if (candidate && (isGalleryImage || !attrs.class)) return candidate;
+  }
+  return null;
+}
+
+export function primarkImageFallbackUrls(pageUrl: string) {
+  const url = new URL(pageUrl);
+  if (!primarkHost(url.hostname)) return [];
+  const reference = url.pathname.match(/-(\d{12})(?:\.[^/]*)?\/?$/)?.[1];
+  return reference ? [`https://cdn.media.amplience.net/i/primark/${reference}_01`] : [];
+}
+
 function imageTagValues(html: string): string[] {
   const values: string[] = [];
   for (const match of html.matchAll(/<(?:img|source|a)\b[^>]*>/gi)) {
@@ -469,6 +501,8 @@ export function parseProductHtml(html: string, pageUrl: string) {
     image = retailerImage(html, pageUrl, 'lidl') ?? image;
   } else if (mediaMarktHost(new URL(pageUrl).hostname)) {
     image = retailerImage(html, pageUrl, 'mediamarkt') ?? image;
+  } else if (primarkHost(new URL(pageUrl).hostname)) {
+    image = primarkImage(html) ?? image;
   }
   const absoluteImage = image ? (() => { try { return new URL(image, pageUrl).toString(); } catch { return null; } })() : null;
   return { title: title?.slice(0, 200) ?? '', url: pageUrl, imageUrl: absoluteImage, imagePath: null as string | null, price, currency: currency?.slice(0, 3) ?? 'EUR' };
@@ -632,7 +666,7 @@ export async function scrapeProduct(rawUrl: string, imageDir: string, userAgent?
       }
     }
   }
-  const imageCandidates = [...new Set([result.imageUrl, ...amazonImageFallbackUrls(productUrl)].filter((url): url is string => Boolean(url)))];
+  const imageCandidates = [...new Set([result.imageUrl, ...amazonImageFallbackUrls(productUrl), ...primarkImageFallbackUrls(productUrl)].filter((url): url is string => Boolean(url)))];
   let imageDownloadFailed = false;
   for (const imageUrl of imageCandidates) {
     try {
