@@ -2,10 +2,18 @@
 
 Notable changes to GiftApp are recorded here for each release.
 
-## 0.3.2 (Unreleased)
+## 0.4.0 (Unreleased)
+
+### Added
+
+- Wishlist exports in CSV and YAML formats, limited to gifts visible to their owner.
+- Admin-controlled managed profiles that can edit their own wishlists without viewing other family wishlists.
+- A managed profile flag with a backward-compatible SQLite migration; existing profiles remain unmanaged.
+- Explicit owner privacy guidance and regression coverage for reservation and purchase data.
 
 ### Fixed
 
+- Keep reservation and purchase details, including deleted wishes, out of owner wishlist exports.
 - Include shared server modules in the runtime image so the server can resolve the label-color module at startup.
 
 ## 0.3.1

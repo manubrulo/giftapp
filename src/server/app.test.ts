@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { after, before, beforeEach, test } from 'node:test';
 
 const dataDir = mkdtempSync(path.join(tmpdir(), 'regalos-test-'));
@@ -94,6 +95,102 @@ test('members can manage their profile and clear their list; admins can manage p
   assert.ok(ownWish.id);
 });
 
+test('managed accounts see and edit only their own wishlist and cannot use their private ideas', async () => {
+  const admin = await profile('Admin gestionada');
+  const managed = await profile('Cuenta gestionada');
+  const viewer = await profile('Familiar de cuenta');
+  const managedUpdate = await app.inject({ method: 'PUT', url: `/api/admin/profiles/${managed.id}`, headers: { cookie: admin.cookie }, payload: { isManaged: true } });
+  assert.equal(managedUpdate.statusCode, 200, managedUpdate.body);
+  assert.equal(managedUpdate.json().isManaged, true);
+
+  const visible = await app.inject({ method: 'GET', url: '/api/profiles/visible', headers: { cookie: managed.cookie } });
+  assert.deepEqual(visible.json().map((entry: any) => entry.id), [managed.id]);
+  const otherWish = await item(viewer.cookie, 'Regalo ajeno');
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${viewer.id}/items`, headers: { cookie: managed.cookie } })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${viewer.id}/items`, headers: { cookie: managed.cookie } })).body.includes(otherWish.title), false);
+
+  const ownWish = await item(managed.cookie, 'Mi deseo');
+  const updatedWish = await app.inject({ method: 'PUT', url: `/api/items/${ownWish.id}`, headers: { cookie: managed.cookie }, payload: { title: 'Mi deseo editado' } });
+  assert.equal(updatedWish.statusCode, 200, updatedWish.body);
+  assert.equal(updatedWish.json().title, 'Mi deseo editado');
+  assert.match((await app.inject({ method: 'GET', url: '/api/items/mine/export?format=csv', headers: { cookie: managed.cookie } })).body, /Mi deseo editado/);
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/mine', headers: { cookie: managed.cookie } })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/profiles/${viewer.id}/ideas`, headers: { cookie: managed.cookie }, payload: { title: 'Idea privada' } })).statusCode, 403);
+  const legacyIdea = db.prepare(`INSERT INTO gift_ideas (owner_profile_id, recipient_profile_id, recipient_name, title)
+    VALUES (?, ?, ?, ?)`).run(managed.id, viewer.id, 'Familiar de cuenta', 'Idea anterior');
+  assert.equal((await app.inject({ method: 'PUT', url: `/api/ideas/${legacyIdea.lastInsertRowid}`, headers: { cookie: managed.cookie }, payload: { title: 'Idea cambiada' } })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/ideas/${legacyIdea.lastInsertRowid}`, headers: { cookie: managed.cookie } })).statusCode, 403);
+
+  const ideaForManaged = await app.inject({ method: 'POST', url: `/api/profiles/${managed.id}/ideas`, headers: { cookie: viewer.cookie }, payload: { title: 'Idea para la cuenta' } });
+  assert.equal(ideaForManaged.statusCode, 201, ideaForManaged.body);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${managed.id}/ideas`, headers: { cookie: viewer.cookie } })).json()[0].title, 'Idea para la cuenta');
+
+  const selfDisable = await app.inject({ method: 'PUT', url: '/api/me/profile', headers: { cookie: managed.cookie }, payload: { name: 'Cuenta gestionada', avatar: '🙂', isManaged: false } });
+  assert.equal(selfDisable.statusCode, 403);
+  const memberDisable = await app.inject({ method: 'PUT', url: `/api/admin/profiles/${managed.id}`, headers: { cookie: viewer.cookie }, payload: { isManaged: false } });
+  assert.equal(memberDisable.statusCode, 403);
+  const adminDisable = await app.inject({ method: 'PUT', url: `/api/admin/profiles/${managed.id}`, headers: { cookie: admin.cookie }, payload: { isManaged: false } });
+  assert.equal(adminDisable.statusCode, 200, adminDisable.body);
+  assert.equal(adminDisable.json().isManaged, false);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/mine', headers: { cookie: managed.cookie } })).json()[0].title, 'Idea anterior');
+});
+
+test('CSV and YAML wishlist exports include only visible own gifts and never reservation or purchase data', async () => {
+  const owner = await profile('Dueña de exportación');
+  const buyer = await profile('Compradora secreta');
+  const other = await profile('Otra cuenta export');
+  const visibleWish = await app.inject({ method: 'POST', url: '/api/items', headers: { cookie: owner.cookie }, payload: {
+    title: 'Jarrón visible', url: 'https://shop.example/vase', price: 32.5, currency: 'EUR', rating: 4, notes: 'Verde', labels: ['casa', 'regalo'],
+  } });
+  assert.equal(visibleWish.statusCode, 201, visibleWish.body);
+  const itemId = visibleWish.json().id;
+  const alternative = await app.inject({ method: 'POST', url: `/api/items/${itemId}/alternatives`, headers: { cookie: owner.cookie }, payload: { title: 'Jarrón alternativo', url: 'https://shop.example/vase-2', price: 29, note: 'Otra tienda' } });
+  assert.equal(alternative.statusCode, 201, alternative.body);
+  const purchasedWish = await item(owner.cookie, 'Deseo ya comprado');
+  const deletedWish = await item(owner.cookie, 'Deseo borrado');
+  await app.inject({ method: 'DELETE', url: `/api/items/${deletedWish.id}`, headers: { cookie: owner.cookie } });
+  const beforeReservation = await app.inject({ method: 'GET', url: '/api/items/mine', headers: { cookie: owner.cookie } });
+  await app.inject({ method: 'POST', url: `/api/items/${itemId}/claim`, headers: { cookie: buyer.cookie }, payload: {} });
+  assert.equal((await app.inject({ method: 'GET', url: '/api/items/mine', headers: { cookie: owner.cookie } })).body, beforeReservation.body);
+  await app.inject({ method: 'POST', url: `/api/items/${purchasedWish.id}/claim`, headers: { cookie: buyer.cookie }, payload: {} });
+  await app.inject({ method: 'POST', url: `/api/items/${purchasedWish.id}/purchase`, headers: { cookie: buyer.cookie }, payload: {} });
+  assert.equal((await app.inject({ method: 'GET', url: '/api/items/mine', headers: { cookie: owner.cookie } })).body, beforeReservation.body);
+
+  const beforeOwner = await app.inject({ method: 'GET', url: '/api/items/mine', headers: { cookie: owner.cookie } });
+  assert.equal(beforeOwner.json().some((gift: any) => gift.title === 'Deseo borrado'), false);
+  assert.equal(beforeOwner.json().some((gift: any) => gift.title === 'Deseo ya comprado'), true);
+  const csv = await app.inject({ method: 'GET', url: '/api/items/mine/export?format=csv', headers: { cookie: owner.cookie } });
+  assert.equal(csv.statusCode, 200, csv.body);
+  assert.match(String(csv.headers['content-type']), /text\/csv/);
+  assert.match(String(csv.headers['content-disposition']), /mis-deseos\.csv/);
+  assert.match(csv.body, /Jarrón visible/);
+  assert.match(csv.body, /Jarrón alternativo/);
+  assert.match(csv.body, /Deseo ya comprado/);
+  assert.ok(csv.body.startsWith('\uFEFFtítulo,enlace,precio,moneda,valoración,notas,etiquetas,alternativas'));
+  assert.doesNotMatch(csv.body, /Deseo borrado|Compradora secreta|reservedBy|boughtBy|claim_profile|buyer_name|purchased_at/);
+
+  const yaml = await app.inject({ method: 'GET', url: '/api/items/mine/export?format=yaml', headers: { cookie: owner.cookie } });
+  assert.equal(yaml.statusCode, 200, yaml.body);
+  assert.match(String(yaml.headers['content-type']), /application\/yaml/);
+  assert.match(String(yaml.headers['content-disposition']), /mis-deseos\.yml/);
+  const parsed = parseYaml(yaml.body);
+  assert.deepEqual(parsed.map((gift: any) => gift['título']), ['Deseo ya comprado', 'Jarrón visible']);
+  assert.deepEqual(Object.keys(parsed[0]), ['título', 'enlace', 'precio', 'moneda', 'valoración', 'notas', 'etiquetas', 'alternativas']);
+  const exportedVase = parsed.find((gift: any) => gift['título'] === 'Jarrón visible');
+  assert.equal(exportedVase.etiquetas.length, 2);
+  assert.equal(exportedVase.alternativas[0]['título'], 'Jarrón alternativo');
+  assert.equal(JSON.stringify(parsed).includes('Compradora secreta'), false);
+  assert.equal(JSON.stringify(parsed).includes('reservedBy'), false);
+  assert.equal(JSON.stringify(parsed).includes('boughtBy'), false);
+
+  const anotherOwnerExport = await app.inject({ method: 'GET', url: `/api/items/mine/export?format=yaml&profileId=${owner.id}`, headers: { cookie: other.cookie } });
+  assert.equal(anotherOwnerExport.statusCode, 200);
+  assert.deepEqual(parseYaml(anotherOwnerExport.body), []);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/items/mine/export?format=xml', headers: { cookie: owner.cookie } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/items/mine/export?format=csv' })).statusCode, 401);
+});
+
 test('families restrict wishlist and reservation access, support overlapping memberships, and orphan members retain their own lists', async () => {
   const admin = await profile('Admin de familias', undefined, false);
   const owner = await profile('Propietaria', undefined, false);
@@ -146,6 +243,9 @@ test('bought gifts stay private from their owner, can be reverted from purchase 
   const ownerItems = await app.inject({ method: 'GET', url: '/api/items/mine', headers: headers(owner.cookie) });
   assert.equal(ownerItems.json()[0].boughtAt, undefined);
   assert.equal(ownerItems.json()[0].boughtBy, undefined);
+  const ownerProfileItems = await app.inject({ method: 'GET', url: `/api/profiles/${owner.id}/items`, headers: headers(owner.cookie) });
+  assert.equal(ownerProfileItems.body, ownerItems.body);
+  assert.doesNotMatch(ownerItems.body, /Compradora|reservedBy|boughtBy|boughtAt/);
   const visible = await app.inject({ method: 'GET', url: `/api/profiles/${owner.id}/items`, headers: headers(laterBuyer.cookie) });
   assert.equal(visible.json()[0].boughtBy.name, 'Compradora');
   assert.ok(visible.json()[0].boughtAt);
@@ -285,7 +385,9 @@ test('owner deletion notifies the buyer until they dismiss the notice', async ()
   const buyerNotices = await app.inject({ method: 'GET', url: '/api/notifications', headers: { cookie: bob.cookie } });
   assert.deepEqual(buyerNotices.json().map((notice: any) => ({ itemTitle: notice.itemTitle, deletedBy: notice.deletedBy })), [{ itemTitle: 'Taza azul', deletedBy: 'Propietaria' }]);
   const noticeId = buyerNotices.json()[0].id;
-  assert.deepEqual((await app.inject({ method: 'GET', url: '/api/notifications', headers: { cookie: alice.cookie } })).json(), []);
+  const ownerNotices = await app.inject({ method: 'GET', url: '/api/notifications', headers: { cookie: alice.cookie } });
+  assert.deepEqual(ownerNotices.json(), []);
+  assert.doesNotMatch(ownerNotices.body, /Comprador|Taza azul/);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/notifications/${noticeId}`, headers: { cookie: alice.cookie } })).statusCode, 404);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/notifications/${noticeId}`, headers: { cookie: bob.cookie } })).statusCode, 200);
   assert.deepEqual((await app.inject({ method: 'GET', url: '/api/notifications', headers: { cookie: bob.cookie } })).json(), []);

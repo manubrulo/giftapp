@@ -50,5 +50,6 @@ test('adopts legacy databases, preserves household data, and reaches the target 
   assert.deepEqual(db.prepare('SELECT category FROM items ORDER BY id').all(), [{ category: 'libros' }, { category: 'libros' }]);
   assert.equal((db.prepare("SELECT role FROM profiles WHERE id = 1").get() as { role: string }).role, 'admin');
   assert.ok((db.prepare('PRAGMA table_info(notifications)').all() as Array<{ name: string }>).some(column => column.name === 'deleted_by'));
+  assert.deepEqual(db.prepare('SELECT id, is_managed FROM profiles ORDER BY id').all(), [{ id: 1, is_managed: 0 }, { id: 2, is_managed: 0 }]);
   assert.equal((db.prepare('SELECT revision FROM schema_revision WHERE singleton = 1').get() as { revision: string }).revision, TARGET_SCHEMA_REVISION);
 });

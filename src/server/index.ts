@@ -5,6 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { stringify as stringifyYaml } from 'yaml';
 import { db } from './db.js';
 import { runMigrations, TARGET_SCHEMA_REVISION } from './migrations.js';
 import { createLoggerOptions } from './logging.js';
@@ -41,8 +42,8 @@ const parsePriceInput = (value: unknown): number | null => {
   return Number(value.trim().replace(',', '.'));
 };
 
-type Profile = { id: number; name: string; avatar: string; pin_hash: string | null; role: 'member' | 'admin' };
-const publicProfile = (p: Profile) => ({ id: p.id, name: p.name, avatar: p.avatar, hasPin: !!p.pin_hash, role: p.role });
+type Profile = { id: number; name: string; avatar: string; pin_hash: string | null; role: 'member' | 'admin'; is_managed: number };
+const publicProfile = (p: Profile) => ({ id: p.id, name: p.name, avatar: p.avatar, hasPin: !!p.pin_hash, role: p.role, isManaged: !!p.is_managed });
 const positiveId = (value: unknown) => {
   const id = Number(value);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
@@ -73,6 +74,11 @@ const requireAdmin = (req: FastifyRequest, reply: FastifyReply): Profile | undef
   const me = requireProfile(req, reply);
   if (me && me.role !== 'admin') reply.code(403).send({ error: 'Solo un administrador puede hacer eso' });
   return me?.role === 'admin' ? me : undefined;
+};
+const requireIdeasProfile = (req: FastifyRequest, reply: FastifyReply): Profile | undefined => {
+  const me = requireProfile(req, reply);
+  if (me?.is_managed) reply.code(403).send({ error: 'Las cuentas administradas no pueden usar Ideas' });
+  return me && !me.is_managed ? me : undefined;
 };
 const profilesShareFamily = (firstProfileId: number, secondProfileId: number) => !!db.prepare(`
   SELECT 1 FROM family_memberships mine
@@ -253,10 +259,38 @@ const notifyBuyerBeforeItemDelete = (itemId: number, itemTitle: string, ownerId:
   }
 };
 const myItems = (profileId: number) => {
-  // PRIVACY: this owner-only query deliberately never reads the claims table.
-  // It also deliberately omits purchase records to preserve the surprise.
+  // PRIVACY: owner wishlist reads deliberately never read claims or purchase records.
+  // Deleted wishes are not visible to the owner and therefore are not returned.
   const rows = db.prepare('SELECT * FROM items WHERE profile_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC').all(profileId) as any[];
   return rows.map(row => publicItem({ ...row, alternatives: alternativesFor(row.id), labels: labelsForItem(row.id) }));
+};
+const exportItemsFor = (profileId: number) => myItems(profileId).map(item => ({
+  título: item.title,
+  enlace: item.url,
+  precio: item.price,
+  moneda: item.currency,
+  valoración: item.rating,
+  notas: item.notes,
+  etiquetas: item.labels.map((label: { name: string; color: string }) => ({ nombre: label.name, color: label.color })),
+  alternativas: item.alternatives.map((alternative: any) => ({
+    título: alternative.title,
+    enlace: alternative.url,
+    precio: alternative.price,
+    nota: alternative.note,
+  })),
+}));
+const csvCell = (value: unknown) => {
+  let text = typeof value === 'string' ? value : value == null ? '' : String(value);
+  if (/^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
+const wishlistCsv = (items: ReturnType<typeof exportItemsFor>) => {
+  const columns = ['título', 'enlace', 'precio', 'moneda', 'valoración', 'notas', 'etiquetas', 'alternativas'] as const;
+  const rows = items.map(item => columns.map(column => {
+    const value = item[column];
+    return csvCell(Array.isArray(value) ? JSON.stringify(value) : value);
+  }).join(','));
+  return `\uFEFF${[columns.join(','), ...rows].join('\r\n')}\r\n`;
 };
 const viewedItems = (profileId: number) => {
   const rows = db.prepare(`SELECT i.*, c.profile_id AS claim_profile_id,
@@ -315,6 +349,7 @@ export async function buildApp() {
   app.get('/api/profiles/visible', async (req, reply) => {
     const me = requireProfile(req, reply);
     if (!me) return;
+    if (me.is_managed) return [publicProfile(me)];
     return (db.prepare(`SELECT DISTINCT p.* FROM profiles p
       LEFT JOIN family_memberships mine ON mine.profile_id = ?
       LEFT JOIN family_memberships their ON their.family_id = mine.family_id AND their.profile_id = p.id
@@ -387,6 +422,7 @@ export async function buildApp() {
     const me = requireProfile(req, reply);
     if (!me) return;
     const body = (req.body ?? {}) as any;
+    if (body.isManaged !== undefined) return reply.code(403).send({ error: 'Solo un administrador puede cambiar el modo de cuenta administrada' });
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const avatar = typeof body.avatar === 'string' ? body.avatar.trim() : '';
     if (!name || name.length > 30) return reply.code(400).send({ error: 'El nombre debe tener entre 1 y 30 caracteres' });
@@ -455,9 +491,9 @@ export async function buildApp() {
 
   app.get('/api/admin/profiles', async (req, reply) => {
     if (!requireAdmin(req, reply)) return;
-    return db.prepare(`SELECT p.id, p.name, p.avatar, p.role, p.pin_hash IS NOT NULL AS hasPin, p.created_at AS createdAt,
+    return (db.prepare(`SELECT p.id, p.name, p.avatar, p.role, p.pin_hash IS NOT NULL AS hasPin, p.is_managed AS isManaged, p.created_at AS createdAt,
       (SELECT COUNT(*) FROM items i WHERE i.profile_id = p.id AND i.deleted_at IS NULL) AS itemCount
-      FROM profiles p ORDER BY p.created_at, p.id`).all();
+      FROM profiles p ORDER BY p.created_at, p.id`).all() as any[]).map(profile => ({ ...profile, isManaged: !!profile.isManaged }));
   });
 
   app.get('/api/admin/families', async (req, reply) => {
@@ -537,9 +573,12 @@ export async function buildApp() {
     const name = body.name === undefined ? target.name : typeof body.name === 'string' ? body.name.trim() : '';
     const avatar = body.avatar === undefined ? target.avatar : typeof body.avatar === 'string' ? body.avatar.trim() : '';
     const role = body.role === undefined ? target.role : body.role;
+    const isManaged = body.isManaged === undefined ? !!target.is_managed : body.isManaged;
     if (!name || name.length > 30) return reply.code(400).send({ error: 'El nombre debe tener entre 1 y 30 caracteres' });
     if (!avatar || avatar.length > 8) return reply.code(400).send({ error: 'El avatar no es válido' });
     if (role !== 'admin' && role !== 'member') return reply.code(400).send({ error: 'El rol no es válido' });
+    if (body.isManaged !== undefined && typeof body.isManaged !== 'boolean') return reply.code(400).send({ error: 'El modo de cuenta administrada no es válido' });
+    if (id === admin.id && body.isManaged !== undefined) return reply.code(403).send({ error: 'Otro administrador debe cambiar el modo de tu cuenta' });
     if (id === admin.id && role !== 'admin') return reply.code(400).send({ error: 'No puedes quitarte tu propio rol de administrador' });
     if (target.role === 'admin' && role !== 'admin' && Number((db.prepare("SELECT COUNT(*) AS n FROM profiles WHERE role = 'admin'").get() as any).n) <= 1) {
       return reply.code(400).send({ error: 'Debe quedar al menos un administrador' });
@@ -551,7 +590,7 @@ export async function buildApp() {
       else pinHash = hashPin(body.pin);
     }
     try {
-      db.prepare('UPDATE profiles SET name = ?, avatar = ?, role = ?, pin_hash = ? WHERE id = ?').run(name, avatar, role, pinHash, id);
+      db.prepare('UPDATE profiles SET name = ?, avatar = ?, role = ?, pin_hash = ?, is_managed = ? WHERE id = ?').run(name, avatar, role, pinHash, Number(isManaged), id);
       const profile = db.prepare('SELECT * FROM profiles WHERE id = ?').get(id) as Profile;
       return { ...publicProfile(profile), itemCount: Number((db.prepare('SELECT COUNT(*) AS n FROM items WHERE profile_id = ? AND deleted_at IS NULL').get(id) as any).n) };
     } catch (error) {
@@ -640,13 +679,13 @@ export async function buildApp() {
   });
 
   app.get('/api/ideas/mine', async (req, reply) => {
-    const me = requireProfile(req, reply);
+    const me = requireIdeasProfile(req, reply);
     if (!me) return;
     return myIdeas(me.id);
   });
 
   app.get('/api/profiles/:profileId/ideas', async (req, reply) => {
-    const me = requireProfile(req, reply);
+    const me = requireIdeasProfile(req, reply);
     if (!me) return;
     const recipientId = positiveId((req.params as any).profileId);
     if (recipientId === null) return reply.code(400).send({ error: 'Perfil no válido' });
@@ -656,7 +695,7 @@ export async function buildApp() {
   });
 
   app.post('/api/profiles/:profileId/ideas', async (req, reply) => {
-    const me = requireProfile(req, reply);
+    const me = requireIdeasProfile(req, reply);
     if (!me) return;
     const recipientId = positiveId((req.params as any).profileId);
     if (recipientId === null) return reply.code(400).send({ error: 'Perfil no válido' });
@@ -681,7 +720,7 @@ export async function buildApp() {
   });
 
   app.put('/api/ideas/:ideaId', async (req, reply) => {
-    const me = requireProfile(req, reply);
+    const me = requireIdeasProfile(req, reply);
     if (!me) return;
     const ideaId = positiveId((req.params as any).ideaId);
     if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
@@ -710,7 +749,7 @@ export async function buildApp() {
   });
 
   app.delete('/api/ideas/:ideaId', async (req, reply) => {
-    const me = requireProfile(req, reply);
+    const me = requireIdeasProfile(req, reply);
     if (!me) return;
     const ideaId = positiveId((req.params as any).ideaId);
     if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
@@ -725,9 +764,23 @@ export async function buildApp() {
     const profileId = positiveId((req.params as any).profileId);
     if (profileId === null) return reply.code(400).send({ error: 'Perfil no válido' });
     if (!db.prepare('SELECT id FROM profiles WHERE id = ?').get(profileId)) return reply.code(404).send({ error: 'Perfil no encontrado' });
+    if (me.is_managed && me.id !== profileId) return reply.code(404).send({ error: 'Lista no encontrada' });
     if (me.id !== profileId && !profilesShareFamily(me.id, profileId)) return reply.code(404).send({ error: 'Lista no encontrada' });
     // Same-profile reads take the owner-only query path, with no claims access.
     return me.id === profileId ? myItems(profileId) : viewedItems(profileId);
+  });
+
+  app.get('/api/items/mine/export', async (req, reply) => {
+    const me = requireProfile(req, reply);
+    if (!me) return;
+    const format = (req.query as any)?.format;
+    if (format !== 'csv' && format !== 'yaml') return reply.code(400).send({ error: 'El formato debe ser csv o yaml' });
+    const items = exportItemsFor(me.id);
+    reply.header('Cache-Control', 'private, no-store');
+    const extension = format === 'yaml' ? 'yml' : 'csv';
+    reply.header('Content-Disposition', `attachment; filename="mis-deseos.${extension}"`);
+    if (format === 'csv') return reply.type('text/csv; charset=utf-8').send(wishlistCsv(items));
+    return reply.type('application/yaml; charset=utf-8').send(stringifyYaml(items));
   });
 
   app.post('/api/items', async (req, reply) => {

@@ -1,10 +1,10 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
-import { api, appAssetUrl } from './api';
+import { api, appAssetUrl, downloadApiFile } from './api';
 import { allocateLabelColor } from '../shared/label-colors';
 
 declare const __APP_VERSION__: string;
 
-type Profile = { id: number; name: string; avatar: string; hasPin: boolean; role: 'member' | 'admin' };
+type Profile = { id: number; name: string; avatar: string; hasPin: boolean; role: 'member' | 'admin'; isManaged: boolean };
 type AdminProfile = Profile & { itemCount: number; createdAt?: string };
 type Family = { id: number; name: string; profileIds: number[] };
 type Notice = { id: number; itemTitle: string; deletedBy: string; createdAt: string };
@@ -210,7 +210,7 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
     <nav aria-label="Listas" className="mb-7 flex gap-2 overflow-x-auto pb-2">
       <button onClick={() => { setMyIdeasView(false); setViewingId(me.id); }} aria-pressed={ownList} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${ownList ? 'bg-ink text-white' : 'bg-moss'}`}>Mi lista</button>
       {profiles.filter(p => p.id !== me.id).map(p => <button key={p.id} onClick={() => { setMyIdeasView(false); setProfileTab('requests'); setViewingId(p.id); }} aria-pressed={!myIdeasView && viewingId === p.id} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${!myIdeasView && viewingId === p.id ? 'bg-ink text-white' : 'bg-moss'}`}>{p.avatar} {p.name}</button>)}
-      <button onClick={() => setMyIdeasView(true)} aria-pressed={myIdeasView} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${myIdeasView ? 'bg-ink text-white' : 'bg-moss'}`}>Mis ideas</button>
+      {!me.isManaged && <button onClick={() => setMyIdeasView(true)} aria-pressed={myIdeasView} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${myIdeasView ? 'bg-ink text-white' : 'bg-moss'}`}>Mis ideas</button>}
     </nav>
     {!myIdeasView && !ownList && <nav aria-label="Perfil" className="mb-5 flex gap-2 border-b border-ink/15"><button className={`border-b-2 px-3 py-2 font-semibold ${profileTab === 'requests' ? 'border-ribbon' : 'border-transparent opacity-60'}`} aria-pressed={profileTab === 'requests'} onClick={() => setProfileTab('requests')}>Regalos</button><button className={`border-b-2 px-3 py-2 font-semibold ${profileTab === 'ideas' ? 'border-ribbon' : 'border-transparent opacity-60'}`} aria-pressed={profileTab === 'ideas'} onClick={() => setProfileTab('ideas')}>Mis ideas</button></nav>}
     <div className="home-summary mb-5 flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-2xl font-bold">{myIdeasView ? 'Mis ideas' : profileTab === 'ideas' && !ownList ? `Ideas para ${viewing.name}` : ownList ? 'Mis deseos' : `Deseos de ${viewing.name}`}</h2><p className="mt-1 opacity-70">{myIdeasView ? 'Ideas privadas agrupadas por persona.' : profileTab === 'ideas' && !ownList ? 'Solo tú puedes ver estas ideas.' : ownList ? 'Comparte tu lista y deja que el resto elija una sorpresa.' : 'Elige algo que le haga ilusión.'}</p></div>
@@ -254,6 +254,11 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminSection, setAdminSection] = useState<'users' | 'families'>('users');
   const [settingsSection, setSettingsSection] = useState<'profile' | 'purchases'>('profile');
+  const exportWishlist = async (format: 'csv' | 'yaml') => {
+    setError('');
+    try { await downloadApiFile(`/items/mine/export?format=${format}`, `mis-deseos.${format === 'yaml' ? 'yml' : 'csv'}`); }
+    catch (e) { setError(errorText(e)); }
+  };
   const saveProfile = async (event: FormEvent) => {
     event.preventDefault(); setSaving(true); setError(''); setNotice('');
     try {
@@ -309,6 +314,7 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
       {settingsSection === 'profile' && <>
       <form onSubmit={saveProfile} className="space-y-4">
         <h3 className="text-lg font-bold">Mi perfil</h3>
+        {me.isManaged && <p role="status" className="rounded-xl bg-moss p-3 text-sm">Esta cuenta está administrada: solo puede ver y editar su lista, y no puede usar Ideas. Solo otro administrador puede cambiar este ajuste.</p>}
         <label className="block space-y-1"><span className="font-semibold">Nombre</span><input className={input} value={name} onChange={e => setName(e.target.value)} maxLength={30} required /></label>
         <div><p className="mb-2 font-semibold">Avatar</p><div className="flex flex-wrap gap-2">{AVATARS.map(a => <button type="button" key={a} onClick={() => setAvatar(a)} aria-label={`Avatar ${a}`} aria-pressed={a === avatar} className={`size-12 rounded-xl text-2xl ${a === avatar ? 'bg-ink text-white' : 'bg-moss'}`}>{a}</button>)}</div></div>
         <label className="block space-y-1"><span className="font-semibold">{me.hasPin ? 'Cambiar PIN' : 'Añadir PIN'}</span><input className={input} placeholder="Deja vacío para no cambiarlo" inputMode="numeric" type="password" value={pin} onChange={e => { setClearPin(false); setPin(e.target.value.replace(/\D/g, '').slice(0, 8)); }} /></label>
@@ -316,6 +322,11 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
         {notice && <p role="status" className="text-sm text-green-800">{notice}</p>}
         <button className={primary} disabled={saving}>{saving ? 'Guardando…' : 'Guardar perfil'}</button>
       </form>
+      <section className="mt-8 border-t border-ink/15 pt-6" aria-labelledby="export-wishlist-title">
+        <h3 id="export-wishlist-title" className="text-lg font-bold">Exportar mis deseos</h3>
+        <p className="mb-3 text-sm opacity-70">Descarga los deseos que aparecen en tu lista. Los deseos borrados y la información de reservas y compras no se incluyen.</p>
+        <div className="flex flex-wrap gap-2"><button type="button" className={`${btn} bg-moss`} onClick={() => void exportWishlist('csv')}>Descargar CSV</button><button type="button" className={`${btn} bg-moss`} onClick={() => void exportWishlist('yaml')}>Descargar YAML</button></div>
+      </section>
       </>}
       {settingsSection === 'purchases' && <PurchasedGiftsSection onItemsChanged={onPurchasesChanged} />}
       {settingsSection === 'profile' && me.role === 'admin' && <section className="mt-8 border-t border-ink/15 pt-6">
@@ -415,14 +426,16 @@ function AdminProfileRow({ profile, families, self, onSave, onDelete }: {
   const [name, setName] = useState(profile.name);
   const [avatar, setAvatar] = useState(profile.avatar);
   const [role, setRole] = useState(profile.role);
+  const [isManaged, setIsManaged] = useState(profile.isManaged);
   const [pin, setPin] = useState('');
   const [clearPin, setClearPin] = useState(false);
   const [familyIds, setFamilyIds] = useState<number[]>(families.filter(family => family.profileIds.includes(profile.id)).map(family => family.id));
-  useEffect(() => { setName(profile.name); setAvatar(profile.avatar); setRole(profile.role); }, [profile]);
+  useEffect(() => { setName(profile.name); setAvatar(profile.avatar); setRole(profile.role); setIsManaged(profile.isManaged); }, [profile]);
   useEffect(() => { setFamilyIds(families.filter(family => family.profileIds.includes(profile.id)).map(family => family.id)); }, [families, profile.id]);
-  return <form className="rounded-xl border border-ink/15 p-3" onSubmit={e => { e.preventDefault(); onSave({ name, avatar, role, familyIds, ...(clearPin ? { pin: null } : pin ? { pin } : {}) }); setPin(''); setClearPin(false); }}>
+  return <form className="rounded-xl border border-ink/15 p-3" onSubmit={e => { e.preventDefault(); onSave({ name, avatar, role, familyIds, ...(!self ? { isManaged } : {}), ...(clearPin ? { pin: null } : pin ? { pin } : {}) }); setPin(''); setClearPin(false); }}>
       <div className="admin-row-heading mb-2 flex items-center justify-between gap-2"><span className="font-semibold">{profile.avatar} {profile.name} · {profile.itemCount} deseos</span>{!self && <button type="button" className="text-sm text-ribbon underline" onClick={onDelete}>Eliminar perfil</button>}</div>
     <div className="grid gap-2 sm:grid-cols-2"><input className={input} aria-label={`Nombre de ${profile.name}`} value={name} onChange={e => setName(e.target.value)} maxLength={30} required /><select className={input} aria-label={`Rol de ${profile.name}`} value={role} disabled={self} onChange={e => setRole(e.target.value as 'admin' | 'member')}><option value="member">Miembro</option><option value="admin">Administrador</option></select></div>
+    <label className="mt-3 flex items-start gap-2 rounded-lg bg-white/70 px-3 py-2 text-sm"><input type="checkbox" checked={isManaged} disabled={self} onChange={e => setIsManaged(e.target.checked)} />Cuenta administrada <span className="opacity-70">Solo puede ver y editar su propia lista, y no puede usar Ideas. Un administrador debe cambiar este ajuste.{self ? ' Otro administrador puede cambiarlo.' : ''}</span></label>
     <div className="mt-2 flex flex-wrap gap-2">{AVATARS.map(a => <button type="button" key={a} onClick={() => setAvatar(a)} aria-label={`Avatar ${a} para ${profile.name}`} aria-pressed={a === avatar} className={`size-9 rounded-lg text-xl ${a === avatar ? 'bg-ink text-white' : 'bg-moss'}`}>{a}</button>)}</div>
     <fieldset className="mt-3"><legend className="mb-2 text-sm font-semibold">Familias</legend>{families.length ? <div className="flex flex-wrap gap-2">{families.map(family => <label key={family.id} className="flex items-center gap-2 rounded-lg bg-white/70 px-3 py-2 text-sm"><input type="checkbox" checked={familyIds.includes(family.id)} onChange={e => setFamilyIds(ids => e.target.checked ? [...ids, family.id] : ids.filter(id => id !== family.id))} />{family.name}</label>)}</div> : <p className="text-sm opacity-60">Aún no hay familias.</p>}</fieldset>
     <div className="mt-2 flex flex-wrap items-center gap-2"><input className={`${input} min-w-40 flex-1`} placeholder={profile.hasPin ? 'PIN nuevo (vacío = mantener)' : 'PIN opcional'} inputMode="numeric" type="password" value={pin} onChange={e => { setPin(e.target.value.replace(/\D/g, '').slice(0, 8)); setClearPin(false); }} />{profile.hasPin && <label className="flex items-center gap-1 text-sm"><input type="checkbox" checked={clearPin} onChange={e => { setClearPin(e.target.checked); setPin(''); }} /> Quitar PIN</label>}<button className={`${btn} bg-moss`}>Guardar</button></div>

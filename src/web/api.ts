@@ -10,6 +10,23 @@ export async function api<T>(url: string, body?: unknown, method?: 'GET' | 'POST
   return j;
 }
 
+export async function downloadApiFile(url: string, filename: string): Promise<void> {
+  const endpoint = new URL(`api${url}`, document.baseURI);
+  const response = await fetch(endpoint);
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error ?? 'Algo ha fallado');
+  }
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 /** Resolve stored /images/... paths relative to the app mount point. */
 export function appAssetUrl(path: string): string {
   return new URL(path.replace(/^\/+/, ''), document.baseURI).toString();
