@@ -2,7 +2,21 @@
 
 Notable changes to GiftApp are recorded here for each release.
 
-## 0.4.0 (Unreleased)
+## 0.5.0 (Unreleased)
+
+### Added
+
+- Gift ideas can be shared with selected family members or external profiles, with a shared inbox and recipient labels in profile views.
+- Create ideas for family members from the Ideas view in two steps, including sharing controls.
+- Shared ideas support reservations and purchases by their author and selected profiles; idea purchases appear alongside wish purchases in one history.
+- Admin CLI actions can list and clean orphaned idea purchases, including a blind cleanup path that never returns gifts addressed to the current admin.
+
+### Fixed
+
+- Gift recipients cannot access their own surprise ideas, including through shared views or admin cleanup endpoints.
+- Removing a share revokes access and releases pending reservations; active purchases prevent share removal.
+
+## 0.4.0
 
 ### Added
 

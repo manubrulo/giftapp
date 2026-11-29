@@ -92,7 +92,7 @@ type ItemInput = {
 };
 type GiftIdeaInput = {
   title?: unknown; url?: unknown; imagePath?: unknown; price?: unknown; currency?: unknown;
-  notes?: unknown; labels?: unknown;
+  notes?: unknown; labels?: unknown; sharedWithProfileIds?: unknown;
 };
 const itemFields = (input: ItemInput, partial = false) => {
   const errors: string[] = [];
@@ -228,6 +228,38 @@ const replaceIdeaLabels = (ideaId: number, names: string[]) => {
   });
   insert();
 };
+const sharedProfilesForIdea = (ideaId: number) => db.prepare(`SELECT p.id, p.name, p.avatar,
+  EXISTS (SELECT 1 FROM family_memberships mine JOIN family_memberships theirs ON theirs.family_id = mine.family_id
+    WHERE mine.profile_id = (SELECT owner_profile_id FROM gift_ideas WHERE id = ?) AND theirs.profile_id = p.id) AS isFamily
+  FROM idea_shares s JOIN profiles p ON p.id = s.profile_id WHERE s.idea_id = ? ORDER BY p.name COLLATE NOCASE`).all(ideaId, ideaId) as Array<{ id: number; name: string; avatar: string; isFamily: number }>;
+const parseSharedProfileIds = (value: unknown, ownerProfileId: number, recipientProfileId: number) => {
+  if (!Array.isArray(value)) return { error: 'Las personas con quienes compartir no son válidas', profileIds: [] as number[] };
+  const profileIds: number[] = [];
+  for (const candidate of value) {
+    const id = positiveId(candidate);
+    if (id === null) return { error: 'Una persona seleccionada no es válida', profileIds: [] as number[] };
+    if (id === ownerProfileId) return { error: 'No puedes compartir una idea contigo', profileIds: [] as number[] };
+    if (id === recipientProfileId) return { error: 'No puedes compartir una idea con la persona destinataria del regalo', profileIds: [] as number[] };
+    if (!profileIds.includes(id)) profileIds.push(id);
+  }
+  if (profileIds.length) {
+    const existing = db.prepare(`SELECT id FROM profiles WHERE is_managed = 0 AND id IN (${profileIds.map(() => '?').join(',')})`).all(...profileIds) as Array<{ id: number }>;
+    if (existing.length !== profileIds.length) return { error: 'No encontramos uno de los perfiles seleccionados', profileIds: [] as number[] };
+  }
+  return { error: null, profileIds };
+};
+const ideaPurchaseState = (ideaId: number) => {
+  const row = db.prepare(`SELECT c.profile_id AS reserved_by_id, reserver.name AS reserved_by_name, reserver.avatar AS reserved_by_avatar,
+      p.buyer_name, p.buyer_avatar, p.purchased_at
+    FROM gift_ideas g LEFT JOIN idea_claims c ON c.idea_id = g.id
+    LEFT JOIN profiles reserver ON reserver.id = c.profile_id
+    LEFT JOIN idea_purchases p ON p.idea_id = g.id WHERE g.id = ?`).get(ideaId) as any;
+  return {
+    reservedBy: row?.reserved_by_id ? { id: row.reserved_by_id, name: row.reserved_by_name, avatar: row.reserved_by_avatar } : null,
+    boughtAt: row?.purchased_at ?? null,
+    boughtBy: row?.purchased_at ? { name: row.buyer_name, avatar: row.buyer_avatar } : null,
+  };
+};
 const labelsForIdea = (ideaId: number) => db.prepare(`SELECT l.name, l.color FROM labels l
   JOIN idea_labels il ON il.label_name = l.name WHERE il.idea_id = ? ORDER BY l.name COLLATE NOCASE`).all(ideaId) as Array<{ name: string; color: string }>;
 const publicIdea = (row: any) => ({
@@ -242,14 +274,42 @@ const publicIdea = (row: any) => ({
   notes: row.notes,
   labels: row.labels ?? [],
   createdAt: row.created_at,
+  ...(row.deleted_at ? { ownerDeleted: true, deletedByOwnerName: row.deleted_by_owner_name } : {}),
+  ...ideaPurchaseState(row.id),
+  ...(row.shared_by_id ? { sharedBy: { id: row.shared_by_id, name: row.shared_by_name, avatar: row.shared_by_avatar } } : {}),
+  ...(row.owner_profile_id === row.viewer_profile_id ? { sharedWith: sharedProfilesForIdea(row.id) } : {}),
 });
 const myIdeas = (ownerProfileId: number) => {
-  const rows = db.prepare('SELECT * FROM gift_ideas WHERE owner_profile_id = ? ORDER BY created_at DESC, id DESC').all(ownerProfileId) as any[];
+  const rows = db.prepare(`SELECT * FROM gift_ideas WHERE owner_profile_id = ? AND deleted_at IS NULL
+    AND recipient_profile_id IS NOT ?
+    AND recipient_name <> (SELECT name FROM profiles WHERE id = ?) COLLATE NOCASE
+    ORDER BY created_at DESC, id DESC`).all(ownerProfileId, ownerProfileId, ownerProfileId) as any[];
+  return rows.map(row => publicIdea({ ...row, viewer_profile_id: ownerProfileId, labels: labelsForIdea(row.id) }));
+};
+const ideasForRecipient = (viewerProfileId: number, recipientProfileId: number) => {
+  const rows = db.prepare(`SELECT g.*, CASE WHEN g.owner_profile_id = ? THEN NULL ELSE g.owner_profile_id END AS shared_by_id,
+      CASE WHEN g.owner_profile_id = ? THEN NULL ELSE p.name END AS shared_by_name,
+      CASE WHEN g.owner_profile_id = ? THEN NULL ELSE p.avatar END AS shared_by_avatar,
+      ? AS viewer_profile_id
+    FROM gift_ideas g LEFT JOIN profiles p ON p.id = g.owner_profile_id
+    WHERE g.recipient_profile_id = ? AND g.deleted_at IS NULL
+      AND g.recipient_profile_id IS NOT ?
+      AND g.recipient_name <> (SELECT name FROM profiles WHERE id = ?) COLLATE NOCASE
+      AND (g.owner_profile_id = ? OR EXISTS (
+      SELECT 1 FROM idea_shares s WHERE s.idea_id = g.id AND s.profile_id = ?
+    )) ORDER BY g.created_at DESC, g.id DESC`).all(
+    viewerProfileId, viewerProfileId, viewerProfileId, viewerProfileId,
+    recipientProfileId, viewerProfileId, viewerProfileId, viewerProfileId, viewerProfileId,
+  ) as any[];
   return rows.map(row => publicIdea({ ...row, labels: labelsForIdea(row.id) }));
 };
-const ideasForRecipient = (ownerProfileId: number, recipientProfileId: number) => {
-  const rows = db.prepare(`SELECT * FROM gift_ideas
-    WHERE owner_profile_id = ? AND recipient_profile_id = ? ORDER BY created_at DESC, id DESC`).all(ownerProfileId, recipientProfileId) as any[];
+const sharedIdeasForProfile = (profileId: number) => {
+  const rows = db.prepare(`SELECT g.*, owner.id AS shared_by_id, owner.name AS shared_by_name, owner.avatar AS shared_by_avatar
+    FROM idea_shares s JOIN gift_ideas g ON g.id = s.idea_id
+    JOIN profiles owner ON owner.id = g.owner_profile_id
+    WHERE s.profile_id = ? AND g.recipient_profile_id IS NOT ?
+      AND g.recipient_name <> (SELECT name FROM profiles WHERE id = ?) COLLATE NOCASE
+    ORDER BY s.created_at DESC, s.idea_id DESC`).all(profileId, profileId, profileId) as any[];
   return rows.map(row => publicIdea({ ...row, labels: labelsForIdea(row.id) }));
 };
 const notifyBuyerBeforeItemDelete = (itemId: number, itemTitle: string, ownerId: number, ownerName: string) => {
@@ -315,6 +375,33 @@ const boughtItemsFor = (buyerProfileId: number) => {
     ownerAvatar: row.owner_avatar,
   }));
 };
+const boughtIdeasFor = (buyerProfileId: number) => db.prepare(`SELECT purchase.id, purchase.idea_id, purchase.title, purchase.recipient_name,
+    purchase.idea_creator_name, purchase.buyer_name, purchase.buyer_avatar, purchase.purchased_at,
+    g.deleted_at, g.deleted_by_owner_name
+  FROM idea_purchases purchase LEFT JOIN gift_ideas g ON g.id = purchase.idea_id
+  WHERE purchase.buyer_profile_id = ?
+    AND COALESCE(g.recipient_profile_id, purchase.recipient_profile_id) IS NOT ?
+    AND purchase.recipient_name <> (SELECT name FROM profiles WHERE id = ?) COLLATE NOCASE
+  ORDER BY purchase.purchased_at DESC, purchase.id DESC`).all(buyerProfileId, buyerProfileId, buyerProfileId).map((row: any) => ({
+    id: row.id, purchaseType: 'idea', title: row.title, recipientName: row.recipient_name,
+    ideaCreatorName: row.idea_creator_name, purchasedAt: row.purchased_at,
+    buyerName: row.buyer_name, buyerAvatar: row.buyer_avatar,
+    ownerDeleted: !!row.deleted_at, deletedByOwnerName: row.deleted_by_owner_name,
+  }));
+const replaceIdeaShares = (ideaId: number, profileIds: number[]) => {
+  const current = (db.prepare('SELECT profile_id FROM idea_shares WHERE idea_id = ?').all(ideaId) as Array<{ profile_id: number }>).map(row => row.profile_id);
+  const removed = current.filter(profileId => !profileIds.includes(profileId));
+  if (removed.length && db.prepare('SELECT 1 FROM idea_purchases WHERE idea_id = ?').get(ideaId)) return false;
+  const replace = db.transaction(() => {
+    const removeClaim = db.prepare(`DELETE FROM idea_claims WHERE idea_id = ? AND profile_id = ?`);
+    for (const profileId of removed) removeClaim.run(ideaId, profileId);
+    db.prepare('DELETE FROM idea_shares WHERE idea_id = ?').run(ideaId);
+    const add = db.prepare('INSERT INTO idea_shares (idea_id, profile_id) VALUES (?, ?)');
+    for (const profileId of profileIds) add.run(ideaId, profileId);
+  });
+  replace();
+  return true;
+};
 
 function isConstraintError(error: unknown) {
   return error instanceof Error && /constraint/i.test(error.message);
@@ -354,6 +441,15 @@ export async function buildApp() {
       LEFT JOIN family_memberships mine ON mine.profile_id = ?
       LEFT JOIN family_memberships their ON their.family_id = mine.family_id AND their.profile_id = p.id
       WHERE p.id = ? OR their.profile_id IS NOT NULL ORDER BY p.name`).all(me.id, me.id) as Profile[]).map(publicProfile);
+  });
+
+  app.get('/api/profiles/share-options', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    return db.prepare(`SELECT p.id, p.name, p.avatar,
+      EXISTS (SELECT 1 FROM family_memberships mine JOIN family_memberships theirs ON theirs.family_id = mine.family_id
+        WHERE mine.profile_id = ? AND theirs.profile_id = p.id) AS isFamily
+      FROM profiles p WHERE p.id <> ? AND p.is_managed = 0 ORDER BY isFamily DESC, p.name COLLATE NOCASE`).all(me.id, me.id);
   });
 
   app.post('/api/profiles', async (req, reply) => {
@@ -405,7 +501,7 @@ export async function buildApp() {
   app.get('/api/notifications', async (req, reply) => {
     const me = requireProfile(req, reply);
     if (!me) return;
-    return db.prepare('SELECT id, item_title AS itemTitle, deleted_by AS deletedBy, created_at AS createdAt FROM notifications WHERE profile_id = ? ORDER BY id DESC').all(me.id);
+    return db.prepare('SELECT id, item_title AS itemTitle, deleted_by AS deletedBy, entity_type AS entityType, created_at AS createdAt FROM notifications WHERE profile_id = ? ORDER BY id DESC').all(me.id);
   });
 
   app.delete('/api/notifications/:notificationId', async (req, reply) => {
@@ -486,7 +582,10 @@ export async function buildApp() {
   app.get('/api/purchases/mine', async (req, reply) => {
     const me = requireProfile(req, reply);
     if (!me) return;
-    return boughtItemsFor(me.id);
+    return [
+      ...boughtItemsFor(me.id).map(item => ({ ...item, purchaseType: 'wish', purchasedAt: item.boughtAt })),
+      ...boughtIdeasFor(me.id),
+    ].sort((a: any, b: any) => String(b.purchasedAt ?? b.createdAt).localeCompare(String(a.purchasedAt ?? a.createdAt)));
   });
 
   app.get('/api/admin/profiles', async (req, reply) => {
@@ -614,6 +713,65 @@ export async function buildApp() {
     return { ok: true };
   });
 
+  app.get('/api/admin/ideas/orphaned-purchases', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+    return db.prepare(`SELECT purchase.id, purchase.idea_id AS ideaId, purchase.title,
+        purchase.recipient_name AS recipientName, purchase.idea_creator_name AS ideaCreatorName,
+        purchase.buyer_name AS buyerName, purchase.purchased_at AS purchasedAt,
+        g.deleted_at AS deletedAt, g.deleted_by_owner_name AS deletedByOwnerName
+      FROM idea_purchases purchase LEFT JOIN gift_ideas g ON g.id = purchase.idea_id
+      WHERE purchase.buyer_profile_id IS NULL
+        AND COALESCE(g.recipient_profile_id, purchase.recipient_profile_id) IS NOT ?
+        AND purchase.recipient_name <> ? COLLATE NOCASE
+      ORDER BY purchase.purchased_at DESC, purchase.id DESC`).all(admin.id, admin.name);
+  });
+
+  app.post('/api/admin/ideas/orphaned-purchases/clean-self', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+    const purchases = db.prepare(`SELECT purchase.id, purchase.idea_id FROM idea_purchases purchase
+      LEFT JOIN gift_ideas g ON g.id = purchase.idea_id
+      WHERE purchase.buyer_profile_id IS NULL
+        AND (COALESCE(g.recipient_profile_id, purchase.recipient_profile_id) = ?
+          OR (COALESCE(g.recipient_profile_id, purchase.recipient_profile_id) IS NULL AND purchase.recipient_name = ? COLLATE NOCASE))`).all(admin.id, admin.name) as Array<{ id: number; idea_id: number | null }>;
+    const cleanup = db.transaction(() => {
+      for (const purchase of purchases) {
+        db.prepare('DELETE FROM idea_purchases WHERE id = ? AND buyer_profile_id IS NULL').run(purchase.id);
+        if (purchase.idea_id !== null) {
+          db.prepare('DELETE FROM idea_claims WHERE idea_id = ?').run(purchase.idea_id);
+          const idea = db.prepare('SELECT deleted_at FROM gift_ideas WHERE id = ?').get(purchase.idea_id) as { deleted_at: string | null } | undefined;
+          if (idea?.deleted_at) db.prepare('DELETE FROM gift_ideas WHERE id = ?').run(purchase.idea_id);
+        }
+      }
+    });
+    cleanup();
+    return { ok: true };
+  });
+
+  app.delete('/api/admin/ideas/orphaned-purchases/:purchaseId', async (req, reply) => {
+    const admin = requireAdmin(req, reply);
+    if (!admin) return;
+    const purchaseId = positiveId((req.params as any).purchaseId);
+    if (purchaseId === null) return reply.code(400).send({ error: 'Compra no válida' });
+    const purchase = db.prepare(`SELECT purchase.idea_id FROM idea_purchases purchase
+      LEFT JOIN gift_ideas g ON g.id = purchase.idea_id
+      WHERE purchase.id = ? AND purchase.buyer_profile_id IS NULL
+        AND COALESCE(g.recipient_profile_id, purchase.recipient_profile_id) IS NOT ?
+        AND purchase.recipient_name <> ? COLLATE NOCASE`).get(purchaseId, admin.id, admin.name) as { idea_id: number | null } | undefined;
+    if (!purchase) return reply.code(404).send({ error: 'No encontramos esa compra huérfana' });
+    const cleanup = db.transaction(() => {
+      db.prepare('DELETE FROM idea_purchases WHERE id = ? AND buyer_profile_id IS NULL').run(purchaseId);
+      if (purchase.idea_id !== null) {
+        db.prepare('DELETE FROM idea_claims WHERE idea_id = ?').run(purchase.idea_id);
+        const idea = db.prepare('SELECT deleted_at FROM gift_ideas WHERE id = ?').get(purchase.idea_id) as { deleted_at: string | null } | undefined;
+        if (idea?.deleted_at) db.prepare('DELETE FROM gift_ideas WHERE id = ?').run(purchase.idea_id);
+      }
+    });
+    cleanup();
+    return { ok: true };
+  });
+
   app.post('/api/scrape', async (req, reply) => {
     if (!requireProfile(req, reply)) return;
     const url = (req.body as any)?.url;
@@ -684,6 +842,12 @@ export async function buildApp() {
     return myIdeas(me.id);
   });
 
+  app.get('/api/ideas/shared', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    return sharedIdeasForProfile(me.id);
+  });
+
   app.get('/api/profiles/:profileId/ideas', async (req, reply) => {
     const me = requireIdeasProfile(req, reply);
     if (!me) return;
@@ -704,6 +868,9 @@ export async function buildApp() {
     if (!recipient) return reply.code(404).send({ error: 'Perfil no encontrado' });
     const { errors, fields } = giftIdeaFields((req.body ?? {}) as GiftIdeaInput);
     if (errors.length) return reply.code(400).send({ error: errors[0] });
+    const input = (req.body ?? {}) as GiftIdeaInput;
+    const shares = parseSharedProfileIds(input.sharedWithProfileIds ?? [], me.id, recipient.id);
+    if (shares.error) return reply.code(400).send({ error: shares.error });
     const insertIdea = db.transaction(() => {
       const result = db.prepare(`INSERT INTO gift_ideas
         (owner_profile_id, recipient_profile_id, recipient_name, title, url, image_path, price, currency, notes)
@@ -713,6 +880,7 @@ export async function buildApp() {
       );
       const id = Number(result.lastInsertRowid);
       replaceIdeaLabels(id, fields.labels);
+      replaceIdeaShares(id, shares.profileIds);
       return id;
     });
     const id = insertIdea();
@@ -724,9 +892,12 @@ export async function buildApp() {
     if (!me) return;
     const ideaId = positiveId((req.params as any).ideaId);
     if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
-    const existing = db.prepare('SELECT * FROM gift_ideas WHERE id = ? AND owner_profile_id = ?').get(ideaId, me.id) as any;
+    const existing = db.prepare(`SELECT * FROM gift_ideas WHERE id = ? AND owner_profile_id = ? AND deleted_at IS NULL
+      AND recipient_profile_id IS NOT ? AND recipient_name <> ? COLLATE NOCASE`).get(ideaId, me.id, me.id, me.name) as any;
     if (!existing) return reply.code(404).send({ error: 'No encontramos esa idea' });
     const input = (req.body ?? {}) as GiftIdeaInput;
+    const shares = input.sharedWithProfileIds === undefined ? null : parseSharedProfileIds(input.sharedWithProfileIds, me.id, existing.recipient_profile_id ?? -1);
+    if (shares?.error) return reply.code(400).send({ error: shares.error });
     const { errors, fields } = giftIdeaFields({
       title: input.title === undefined ? existing.title : input.title,
       url: input.url === undefined ? existing.url : input.url,
@@ -743,6 +914,7 @@ export async function buildApp() {
         fields.title, fields.url, fields.imagePath, fields.price, fields.currency, fields.notes, ideaId, me.id,
       );
       if (input.labels !== undefined) replaceIdeaLabels(ideaId, fields.labels);
+      if (shares && !replaceIdeaShares(ideaId, shares.profileIds)) throw Object.assign(new Error('No puedes retirar acceso mientras la idea esté marcada como comprada'), { statusCode: 409 });
     });
     updateIdea();
     return myIdeas(me.id).find(idea => idea.id === ideaId);
@@ -753,8 +925,96 @@ export async function buildApp() {
     if (!me) return;
     const ideaId = positiveId((req.params as any).ideaId);
     if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
-    const removed = db.prepare('DELETE FROM gift_ideas WHERE id = ? AND owner_profile_id = ?').run(ideaId, me.id);
-    if (!removed.changes) return reply.code(404).send({ error: 'No encontramos esa idea' });
+    const idea = db.prepare(`SELECT * FROM gift_ideas WHERE id = ? AND owner_profile_id = ? AND deleted_at IS NULL
+      AND recipient_profile_id IS NOT ? AND recipient_name <> ? COLLATE NOCASE`).get(ideaId, me.id, me.id, me.name) as any;
+    if (!idea) return reply.code(404).send({ error: 'No encontramos esa idea' });
+    const purchase = db.prepare('SELECT buyer_profile_id FROM idea_purchases WHERE idea_id = ?').get(ideaId) as { buyer_profile_id: number | null } | undefined;
+    if (purchase) {
+      const del = db.transaction(() => {
+        if (purchase.buyer_profile_id && purchase.buyer_profile_id !== me.id) {
+          db.prepare(`INSERT INTO notifications (profile_id, item_title, deleted_by, entity_type)
+            VALUES (?, ?, ?, 'idea')`).run(purchase.buyer_profile_id, idea.title, me.name);
+        }
+        db.prepare('UPDATE gift_ideas SET deleted_at = CURRENT_TIMESTAMP, deleted_by_owner_name = ? WHERE id = ?').run(me.name, ideaId);
+      });
+      del();
+    } else db.prepare('DELETE FROM gift_ideas WHERE id = ? AND owner_profile_id = ?').run(ideaId, me.id);
+    return { ok: true };
+  });
+
+  app.post('/api/ideas/:ideaId/claim', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    const ideaId = positiveId((req.params as any).ideaId);
+    if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
+    const idea = db.prepare('SELECT owner_profile_id, recipient_profile_id, recipient_name, deleted_at FROM gift_ideas WHERE id = ?').get(ideaId) as any;
+    if (!idea || idea.deleted_at) return reply.code(404).send({ error: 'No encontramos esa idea' });
+    if (idea.recipient_profile_id === me.id || String(idea.recipient_name).toLocaleLowerCase('es') === me.name.toLocaleLowerCase('es')) return reply.code(404).send({ error: 'Idea no encontrada' });
+    const authorized = idea.owner_profile_id === me.id || !!db.prepare('SELECT 1 FROM idea_shares WHERE idea_id = ? AND profile_id = ?').get(ideaId, me.id);
+    if (!authorized) return reply.code(404).send({ error: 'Idea no encontrada' });
+    if (db.prepare('SELECT 1 FROM idea_purchases WHERE idea_id = ?').get(ideaId)) return reply.code(409).send({ error: 'Esta idea ya está comprada' });
+    try {
+      db.prepare('INSERT INTO idea_claims (idea_id, profile_id) VALUES (?, ?)').run(ideaId, me.id);
+      return reply.code(201).send({ ok: true });
+    } catch (error) {
+      if (isConstraintError(error)) return reply.code(409).send({ error: 'Otra persona ya ha reservado esta idea' });
+      throw error;
+    }
+  });
+
+  app.delete('/api/ideas/:ideaId/claim', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    const ideaId = positiveId((req.params as any).ideaId);
+    if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
+    const idea = db.prepare('SELECT owner_profile_id, recipient_profile_id, recipient_name FROM gift_ideas WHERE id = ?').get(ideaId) as { owner_profile_id: number; recipient_profile_id: number | null; recipient_name: string } | undefined;
+    if (!idea) return reply.code(404).send({ error: 'No encontramos esa idea' });
+    if (idea.recipient_profile_id === me.id || idea.recipient_name.toLocaleLowerCase('es') === me.name.toLocaleLowerCase('es')) return reply.code(404).send({ error: 'Idea no encontrada' });
+    const authorized = idea.owner_profile_id === me.id || !!db.prepare('SELECT 1 FROM idea_shares WHERE idea_id = ? AND profile_id = ?').get(ideaId, me.id);
+    if (!authorized) return reply.code(404).send({ error: 'Idea no encontrada' });
+    if (db.prepare('SELECT 1 FROM idea_purchases WHERE idea_id = ?').get(ideaId)) return reply.code(409).send({ error: 'No puedes quitar la reserva mientras la idea esté comprada. Revierte la compra desde Ajustes.' });
+    const result = db.prepare('DELETE FROM idea_claims WHERE idea_id = ? AND profile_id = ?').run(ideaId, me.id);
+    if (!result.changes) return reply.code(404).send({ error: 'No tienes una reserva para esta idea' });
+    return { ok: true };
+  });
+
+  app.post('/api/ideas/:ideaId/purchase', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    const ideaId = positiveId((req.params as any).ideaId);
+    if (ideaId === null) return reply.code(400).send({ error: 'Idea no válida' });
+    const idea = db.prepare('SELECT * FROM gift_ideas WHERE id = ? AND deleted_at IS NULL').get(ideaId) as any;
+    if (!idea) return reply.code(404).send({ error: 'No encontramos esa idea' });
+    if (idea.recipient_profile_id === me.id || String(idea.recipient_name).toLocaleLowerCase('es') === me.name.toLocaleLowerCase('es')) return reply.code(404).send({ error: 'Idea no encontrada' });
+    const authorized = idea.owner_profile_id === me.id || !!db.prepare('SELECT 1 FROM idea_shares WHERE idea_id = ? AND profile_id = ?').get(ideaId, me.id);
+    if (!authorized) return reply.code(404).send({ error: 'Idea no encontrada' });
+    if (!db.prepare('SELECT 1 FROM idea_claims WHERE idea_id = ? AND profile_id = ?').get(ideaId, me.id)) return reply.code(409).send({ error: 'Primero tienes que reservar esta idea' });
+    try {
+      db.prepare(`INSERT INTO idea_purchases (idea_id, buyer_profile_id, recipient_profile_id, buyer_name, buyer_avatar, title, recipient_name, idea_creator_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(ideaId, me.id, idea.recipient_profile_id, me.name, me.avatar, idea.title, idea.recipient_name, idea.owner_profile_id === me.id ? me.name : (db.prepare('SELECT name FROM profiles WHERE id = ?').get(idea.owner_profile_id) as any)?.name ?? 'Usuario eliminado');
+      return reply.code(201).send({ ok: true });
+    } catch (error) {
+      if (isConstraintError(error)) return reply.code(409).send({ error: 'Esta idea ya está comprada' });
+      throw error;
+    }
+  });
+
+  app.delete('/api/ideas/purchases/:purchaseId', async (req, reply) => {
+    const me = requireIdeasProfile(req, reply);
+    if (!me) return;
+    const purchaseId = positiveId((req.params as any).purchaseId);
+    if (purchaseId === null) return reply.code(400).send({ error: 'Compra no válida' });
+    const purchase = db.prepare('SELECT id, idea_id FROM idea_purchases WHERE id = ? AND buyer_profile_id = ?').get(purchaseId, me.id) as { id: number; idea_id: number | null } | undefined;
+    if (!purchase) return reply.code(404).send({ error: 'No encontramos esa compra' });
+    const revert = db.transaction(() => {
+      db.prepare('DELETE FROM idea_purchases WHERE id = ?').run(purchaseId);
+      if (purchase.idea_id !== null) {
+        db.prepare('DELETE FROM idea_claims WHERE idea_id = ? AND profile_id = ?').run(purchase.idea_id, me.id);
+        const idea = db.prepare('SELECT deleted_at FROM gift_ideas WHERE id = ?').get(purchase.idea_id) as { deleted_at: string | null } | undefined;
+        if (idea?.deleted_at) db.prepare('DELETE FROM gift_ideas WHERE id = ?').run(purchase.idea_id);
+      }
+    });
+    revert();
     return { ok: true };
   });
 

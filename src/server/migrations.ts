@@ -5,6 +5,7 @@ import { multipleLabelsMigration } from './migrations/0003-multiple-labels.js';
 import { giftIdeasMigration } from './migrations/0004-gift-ideas.js';
 import { giftPurchasesMigration } from './migrations/0005-gift-purchases.js';
 import { managedProfilesMigration } from './migrations/0006-managed-profiles.js';
+import { ideaSharingPurchasesMigration } from './migrations/0007-idea-sharing-purchases.js';
 
 export type Migration = {
   revision: string;
@@ -18,9 +19,9 @@ export type MigrationLogger = {
   warn?: (fields: Record<string, unknown>, message: string) => void;
 };
 
-export const MIGRATIONS: Migration[] = [baselineMigration, lowercaseCategoriesMigration, multipleLabelsMigration, giftIdeasMigration, giftPurchasesMigration, managedProfilesMigration];
+export const MIGRATIONS: Migration[] = [baselineMigration, lowercaseCategoriesMigration, multipleLabelsMigration, giftIdeasMigration, giftPurchasesMigration, managedProfilesMigration, ideaSharingPurchasesMigration];
 export const BASELINE_REVISION = baselineMigration.revision;
-export const TARGET_SCHEMA_REVISION = managedProfilesMigration.revision;
+export const TARGET_SCHEMA_REVISION = ideaSharingPurchasesMigration.revision;
 
 const silentLogger: MigrationLogger = { info: () => {} };
 const revisionTableSql = `CREATE TABLE IF NOT EXISTS schema_revision (

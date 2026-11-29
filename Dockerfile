@@ -14,6 +14,7 @@ COPY --from=build /app/node_modules node_modules
 COPY --from=build /app/dist dist
 COPY --from=build /app/src/server src/server
 COPY --from=build /app/src/shared src/shared
+COPY --from=build /app/scripts/clean-orphaned-idea-purchases.ts scripts/
 COPY package.json .
 VOLUME /data
 EXPOSE 3000

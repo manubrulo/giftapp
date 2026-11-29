@@ -7,9 +7,11 @@ declare const __APP_VERSION__: string;
 type Profile = { id: number; name: string; avatar: string; hasPin: boolean; role: 'member' | 'admin'; isManaged: boolean };
 type AdminProfile = Profile & { itemCount: number; createdAt?: string };
 type Family = { id: number; name: string; profileIds: number[] };
-type Notice = { id: number; itemTitle: string; deletedBy: string; createdAt: string };
+type Notice = { id: number; itemTitle: string; deletedBy: string; entityType?: 'wish' | 'idea'; createdAt: string };
 type Alternative = { id: number; url: string | null; title: string | null; price: number | null; imagePath: string | null; note: string | null };
 type Label = { name: string; color: string };
+type ShareProfile = { id: number; name: string; avatar: string; isFamily: boolean | number };
+type SharedBy = { id: number; name: string; avatar: string };
 type Item = {
   id: number; profileId: number; title: string; url: string | null; imagePath: string | null;
   price: number | null; currency: string; rating: number; notes: string | null; category: string | null;
@@ -17,9 +19,9 @@ type Item = {
   boughtAt?: string | null; boughtBy?: { name: string; avatar: string } | null;
   ownerDeleted?: boolean; deletedByOwnerName?: string | null;
 };
-type PurchasedItem = Item & { ownerName: string; ownerAvatar: string };
+type PurchasedItem = Item & { purchaseType?: 'wish' | 'idea'; ownerName?: string; ownerAvatar?: string; recipientName?: string; ideaCreatorName?: string; purchasedAt?: string };
 type ItemDraft = { title: string; url: string; imagePath: string; price: string; currency: string; rating: number; notes: string; labels: string[] };
-type GiftIdea = { id: number; recipientProfileId: number | null; recipientName: string; title: string; url: string | null; imagePath: string | null; price: number | null; currency: string; notes: string | null; labels: Label[] };
+type GiftIdea = { id: number; recipientProfileId: number | null; recipientName: string; title: string; url: string | null; imagePath: string | null; price: number | null; currency: string; notes: string | null; labels: Label[]; sharedWith?: ShareProfile[]; sharedBy?: SharedBy; reservedBy?: { id: number; name: string; avatar: string } | null; boughtAt?: string | null; boughtBy?: { name: string; avatar: string } | null; ownerDeleted?: boolean; deletedByOwnerName?: string | null };
 const AVATARS = [
   '🙂', '😎', '😍', '🤓', '🥳', '🤖', '👻', '🐶', '🐱', '🐼', '🦊', '🐸', '🦄', '🌸', '🚀', '🎧',
 ];
@@ -129,10 +131,13 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
   const [profileTab, setProfileTab] = useState<'requests' | 'ideas'>('requests');
   const [items, setItems] = useState<Item[]>([]);
   const [ideas, setIdeas] = useState<GiftIdea[]>([]);
+  const [sharedIdeas, setSharedIdeas] = useState<GiftIdea[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<Item | null | false>(false);
   const [editingIdea, setEditingIdea] = useState<GiftIdea | null | false>(false);
+  const [ideaWizardOpen, setIdeaWizardOpen] = useState(false);
+  const [ideaWizardRecipientId, setIdeaWizardRecipientId] = useState<number | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
@@ -152,8 +157,14 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
   useEffect(() => {
     let live = true;
     setBusy(true); setError('');
-    const route = myIdeasView ? '/ideas/mine' : profileTab === 'ideas' && !ownList ? `/profiles/${viewingId}/ideas` : ownList ? '/items/mine' : `/profiles/${viewingId}/items`;
-    api<any[]>(route).then(data => { if (live) (myIdeasView || (!ownList && profileTab === 'ideas')) ? setIdeas(data) : setItems(data); }).catch(e => { if (live) setError(errorText(e)); }).finally(() => { if (live) setBusy(false); });
+    if (myIdeasView) {
+      Promise.all([api<GiftIdea[]>('/ideas/mine'), api<GiftIdea[]>('/ideas/shared')]).then(([mine, shared]) => {
+        if (live) { setIdeas(mine); setSharedIdeas(shared); }
+      }).catch(e => { if (live) setError(errorText(e)); }).finally(() => { if (live) setBusy(false); });
+    } else {
+      const route = profileTab === 'ideas' && !ownList ? `/profiles/${viewingId}/ideas` : ownList ? '/items/mine' : `/profiles/${viewingId}/items`;
+      api<any[]>(route).then(data => { if (live) profileTab === 'ideas' && !ownList ? setIdeas(data) : setItems(data); }).catch(e => { if (live) setError(errorText(e)); }).finally(() => { if (live) setBusy(false); });
+    }
     return () => { live = false; };
   }, [ownList, viewingId, reload, myIdeasView, profileTab]);
   useEffect(() => {
@@ -185,6 +196,16 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
     if (!window.confirm(`¿Marcar «${item.title}» como comprado? Puedes revertirlo desde Ajustes → Regalos comprados.`)) return;
     try { await api(`/items/${item.id}/purchase`, {}); refresh(); } catch (e) { setError(errorText(e)); }
   };
+  const claimIdea = async (idea: GiftIdea) => {
+    try { await api(`/ideas/${idea.id}/claim`, {}); refresh(); } catch (e) { setError(errorText(e)); }
+  };
+  const cancelIdeaClaim = async (idea: GiftIdea) => {
+    try { await api(`/ideas/${idea.id}/claim`, undefined, 'DELETE'); refresh(); } catch (e) { setError(errorText(e)); }
+  };
+  const buyIdea = async (idea: GiftIdea) => {
+    if (!window.confirm(`¿Marcar «${idea.title}» como comprado? Puedes revertirlo desde Ajustes → Regalos comprados.`)) return;
+    try { await api(`/ideas/${idea.id}/purchase`, {}); refresh(); } catch (e) { setError(errorText(e)); }
+  };
   const dismissNotice = async (notice: Notice) => {
     try {
       await api(`/notifications/${notice.id}`, undefined, 'DELETE');
@@ -206,14 +227,14 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
       <div><p className="text-sm opacity-70">Regalos</p><h1 className="text-3xl font-bold tracking-tight">{me.avatar} {me.name}{me.role === 'admin' && <span className="ml-2 rounded-full bg-moss px-2 py-1 align-middle text-xs">Admin</span>}</h1></div>
       <div className="home-actions flex gap-2"><button className={`${btn} bg-moss`} onClick={() => setSettingsOpen(true)}>Ajustes</button><button className={`${btn} bg-moss`} onClick={onLogout}>Cambiar de perfil</button></div>
     </header>
-    {notices.length > 0 && <section aria-label="Avisos" className="mb-6 space-y-2">{notices.map(notice => <div key={notice.id} role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-700/20 bg-amber-100 p-4 text-amber-950"><p>{notice.deletedBy} ha eliminado «{notice.itemTitle}» de su lista.</p><button className={`${btn} bg-paper`} onClick={() => dismissNotice(notice)}>Descartar</button></div>)}</section>}
+    {notices.length > 0 && <section aria-label="Avisos" className="mb-6 space-y-2">{notices.map(notice => <div key={notice.id} role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-700/20 bg-amber-100 p-4 text-amber-950"><p>{notice.deletedBy} ha eliminado «{notice.itemTitle}» {notice.entityType === 'idea' ? 'de sus ideas.' : 'de su lista.'}</p><button className={`${btn} bg-paper`} onClick={() => dismissNotice(notice)}>Descartar</button></div>)}</section>}
     <nav aria-label="Listas" className="mb-7 flex gap-2 overflow-x-auto pb-2">
       <button onClick={() => { setMyIdeasView(false); setViewingId(me.id); }} aria-pressed={ownList} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${ownList ? 'bg-ink text-white' : 'bg-moss'}`}>Mi lista</button>
       {profiles.filter(p => p.id !== me.id).map(p => <button key={p.id} onClick={() => { setMyIdeasView(false); setProfileTab('requests'); setViewingId(p.id); }} aria-pressed={!myIdeasView && viewingId === p.id} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${!myIdeasView && viewingId === p.id ? 'bg-ink text-white' : 'bg-moss'}`}>{p.avatar} {p.name}</button>)}
-      {!me.isManaged && <button onClick={() => setMyIdeasView(true)} aria-pressed={myIdeasView} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${myIdeasView ? 'bg-ink text-white' : 'bg-moss'}`}>Mis ideas</button>}
+      {!me.isManaged && <button onClick={() => setMyIdeasView(true)} aria-pressed={myIdeasView} className={`shrink-0 rounded-full px-4 py-2 font-semibold ${myIdeasView ? 'bg-ink text-white' : 'bg-moss'}`}>Ideas</button>}
     </nav>
     {!myIdeasView && !ownList && <nav aria-label="Perfil" className="mb-5 flex gap-2 border-b border-ink/15"><button className={`border-b-2 px-3 py-2 font-semibold ${profileTab === 'requests' ? 'border-ribbon' : 'border-transparent opacity-60'}`} aria-pressed={profileTab === 'requests'} onClick={() => setProfileTab('requests')}>Regalos</button><button className={`border-b-2 px-3 py-2 font-semibold ${profileTab === 'ideas' ? 'border-ribbon' : 'border-transparent opacity-60'}`} aria-pressed={profileTab === 'ideas'} onClick={() => setProfileTab('ideas')}>Mis ideas</button></nav>}
-    <div className="home-summary mb-5 flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-2xl font-bold">{myIdeasView ? 'Mis ideas' : profileTab === 'ideas' && !ownList ? `Ideas para ${viewing.name}` : ownList ? 'Mis deseos' : `Deseos de ${viewing.name}`}</h2><p className="mt-1 opacity-70">{myIdeasView ? 'Ideas privadas agrupadas por persona.' : profileTab === 'ideas' && !ownList ? 'Solo tú puedes ver estas ideas.' : ownList ? 'Comparte tu lista y deja que el resto elija una sorpresa.' : 'Elige algo que le haga ilusión.'}</p></div>
+    <div className="home-summary mb-5 flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-2xl font-bold">{myIdeasView ? 'Mis ideas' : profileTab === 'ideas' && !ownList ? `Ideas para ${viewing.name}` : ownList ? 'Mis deseos' : `Deseos de ${viewing.name}`}</h2><p className="mt-1 opacity-70">{myIdeasView ? 'Tus ideas privadas y las que han compartido contigo.' : profileTab === 'ideas' && !ownList ? 'Ideas propias y compartidas contigo para esta persona.' : ownList ? 'Comparte tu lista y deja que el resto elija una sorpresa.' : 'Elige algo que le haga ilusión.'}</p></div>
       <div className="home-list-actions flex flex-wrap gap-2"><button type="button" className={`${btn} bg-moss`} onClick={refreshAll} disabled={busy}>{busy ? 'Actualizando…' : 'Actualizar'}</button>
       {ownList && <>
         {selectionMode ? <>
@@ -225,16 +246,18 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
           <button className={primary} onClick={() => setEditing(null)}>＋ Añadir deseo</button>
         </>}
       </>}
+      {myIdeasView && <button className={primary} onClick={() => { setIdeaWizardRecipientId(null); setIdeaWizardOpen(true); }}>＋ Añadir idea</button>}
       {!myIdeasView && !ownList && profileTab === 'ideas' && <button className={primary} onClick={() => setEditingIdea(null)}>＋ Añadir idea</button>}
       </div>
     </div>
     {error && <p role="alert" className="mb-4 rounded-xl bg-ribbon/10 p-3 text-ribbon">{error}</p>}
-    {busy ? <p role="status" className="py-8 text-center opacity-70">Cargando…</p> : myIdeasView || profileTab === 'ideas' && !ownList ? (ideas.length === 0 ? <div className="rounded-2xl bg-moss p-6"><p className="text-xl font-semibold">Aún no tienes ideas</p><p className="mt-1 opacity-70">Guarda aquí regalos que se te ocurran.</p></div> : myIdeasView ? <div className="space-y-6">{Object.entries(ideas.reduce<Record<string, GiftIdea[]>>((groups, idea) => { (groups[idea.recipientName] ??= []).push(idea); return groups; }, {})).map(([recipient, entries]) => <section key={recipient}><h3 className="mb-3 text-xl font-bold">{recipient}{entries.every(i => !i.recipientProfileId) && <span className="ml-2 text-sm font-normal opacity-70">(perfil eliminado)</span>}</h3><div className="wishlist-grid grid gap-4">{entries.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} onEdit={() => setEditingIdea(idea)} onDelete={() => void removeIdea(idea)} /></article>)}</div></section>)}</div> : <div className="wishlist-grid grid gap-4">{ideas.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} onEdit={() => setEditingIdea(idea)} onDelete={() => void removeIdea(idea)} /></article>)}</div>) : items.length === 0 ? <div className="rounded-2xl bg-moss p-6 sm:p-8"><p className="text-xl font-semibold">{ownList ? 'Tu lista está vacía' : 'Esta lista está vacía'}</p><p className="mt-1 opacity-70">{ownList ? 'Pega un enlace y añade aquí tu primer deseo.' : 'Todavía no hay deseos para mostrar.'}</p></div> :
+    {busy ? <p role="status" className="py-8 text-center opacity-70">Cargando…</p> : myIdeasView || profileTab === 'ideas' && !ownList ? <IdeaSections ideas={ideas} sharedIdeas={sharedIdeas} myIdeasView={myIdeasView} viewingName={viewing.name} meId={me.id} onEdit={setEditingIdea} onDelete={idea => void removeIdea(idea)} onClaim={claimIdea} onCancelClaim={cancelIdeaClaim} onBuy={buyIdea} /> : items.length === 0 ? <div className="rounded-2xl bg-moss p-6 sm:p-8"><p className="text-xl font-semibold">{ownList ? 'Tu lista está vacía' : 'Esta lista está vacía'}</p><p className="mt-1 opacity-70">{ownList ? 'Pega un enlace y añade aquí tu primer deseo.' : 'Todavía no hay deseos para mostrar.'}</p></div> :
       <div className="wishlist-grid grid gap-4">{items.map(item => <article key={item.id} className="item-card rounded-2xl bg-moss" style={item.boughtAt ? { opacity: 0.9, filter: 'saturate(0.8)' } : undefined}>
         <ItemCard item={item} ownList={ownList} selectionMode={selectionMode} selected={selectedIds.includes(item.id)} onToggleSelected={() => toggleSelected(item.id)} me={me} onEdit={() => setEditing(item)} onDelete={() => removeItem(item)} onClaim={() => toggleClaim(item)} onCancelClaim={() => cancelClaim(item)} onMarkBought={() => markBought(item)} onRefresh={refresh} />
       </article>)}</div>}
     {editing !== false && <ItemEditor item={editing} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); refresh(); }} />}
-    {editingIdea !== false && <IdeaEditor idea={editingIdea} recipientId={viewingId} onClose={() => setEditingIdea(false)} onSaved={() => { setEditingIdea(false); refresh(); }} />}
+    {editingIdea !== false && <IdeaEditor idea={editingIdea} recipientId={viewingId} recipientName={viewing.name} onClose={() => setEditingIdea(false)} onSaved={() => { setEditingIdea(false); refresh(); }} />}
+    {ideaWizardOpen && (ideaWizardRecipientId === null ? <IdeaRecipientStep profiles={profiles.filter(profile => profile.id !== me.id)} onChoose={profile => setIdeaWizardRecipientId(profile.id)} onClose={() => setIdeaWizardOpen(false)} /> : <IdeaEditor idea={null} recipientId={ideaWizardRecipientId} recipientName={profiles.find(profile => profile.id === ideaWizardRecipientId)?.name ?? 'la persona elegida'} onBack={() => setIdeaWizardRecipientId(null)} onClose={() => setIdeaWizardOpen(false)} onSaved={() => { setIdeaWizardOpen(false); refresh(); }} />)}
     {settingsOpen && <SettingsDialog me={me} onClose={() => setSettingsOpen(false)} onMeUpdated={onMeUpdated} onProfilesChanged={() => { void refreshProfiles(); }} onPurchasesChanged={refresh} />}
   </Shell>;
 }
@@ -361,8 +384,8 @@ function PurchasedGiftsSection({ onItemsChanged }: { onItemsChanged: () => void 
     if (!window.confirm(`¿Revertir la compra de «${item.title}»? Se quitará la reserva${item.ownerDeleted ? ' y el regalo eliminado desaparecerá del historial' : ''}.`)) return;
     setError('');
     try {
-      await api(`/purchases/${item.id}`, undefined, 'DELETE');
-      setItems(current => current.filter(entry => entry.id !== item.id));
+      await api(item.purchaseType === 'idea' ? `/ideas/purchases/${item.id}` : `/purchases/${item.id}`, undefined, 'DELETE');
+      setItems(current => current.filter(entry => !(entry.id === item.id && entry.purchaseType === item.purchaseType)));
       onItemsChanged();
     } catch (e) { setError(errorText(e)); }
   };
@@ -370,8 +393,8 @@ function PurchasedGiftsSection({ onItemsChanged }: { onItemsChanged: () => void 
     <h3 id="purchased-gifts-title" className="text-lg font-bold">Regalos comprados</h3>
     <p className="mb-3 text-sm opacity-70">Puedes revertir una compra desde aquí. Al hacerlo, se libera la reserva.</p>
     {error && <p role="alert" className="mb-3 rounded-xl bg-ribbon/10 p-3 text-ribbon">{error}</p>}
-    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : items.length === 0 ? <p className="py-3 opacity-70">Aún no has marcado regalos como comprados.</p> : <ul className="space-y-2">{items.map(item => <li key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-moss p-3">
-      <div><p className="font-semibold">{item.ownerAvatar} {item.title}</p><p className="text-sm opacity-70">Para {item.ownerName}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName}` : ''}</p></div>
+    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : items.length === 0 ? <p className="py-3 opacity-70">Aún no has marcado regalos como comprados.</p> : <ul className="space-y-2">{items.map(item => <li key={`${item.purchaseType ?? 'wish'}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-moss p-3">
+      <div><p className="font-semibold">{item.ownerAvatar ?? '🎁'} {item.title}</p><p className="text-sm opacity-70">{item.purchaseType === 'idea' ? `Para ${item.recipientName} · Idea de ${item.ideaCreatorName}` : `Para ${item.ownerName}`}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName || 'su autor'}` : ''}</p></div>
       <button type="button" className={`${btn} bg-paper`} onClick={() => void revert(item)}>Revertir compra</button>
     </li>)}</ul>}
   </section>;
@@ -488,93 +511,122 @@ function ItemCard({ item, ownList, selectionMode, selected, onToggleSelected, me
   </>;
 }
 
-function IdeaCard({ idea, onEdit, onDelete }: { idea: GiftIdea; onEdit: () => void; onDelete: () => void }) {
+function IdeaSections({ ideas, sharedIdeas, myIdeasView, viewingName, meId, onEdit, onDelete, onClaim, onCancelClaim, onBuy }: {
+  ideas: GiftIdea[]; sharedIdeas: GiftIdea[]; myIdeasView: boolean; viewingName: string; meId: number;
+  onEdit: (idea: GiftIdea) => void; onDelete: (idea: GiftIdea) => void;
+  onClaim: (idea: GiftIdea) => void; onCancelClaim: (idea: GiftIdea) => void; onBuy: (idea: GiftIdea) => void;
+}) {
+  if (!myIdeasView) {
+    const owned = ideas.filter(idea => !idea.sharedBy);
+    const shared = ideas.filter(idea => !!idea.sharedBy);
+    return <div className="space-y-6">
+      {ideas.length === 0 && <div className="rounded-2xl bg-moss p-6"><p className="text-xl font-semibold">Aún no hay ideas para {viewingName}</p></div>}
+      {owned.length > 0 && <section><h3 className="mb-3 text-xl font-bold">Mis ideas</h3><div className="wishlist-grid grid gap-4">{owned.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} onEdit={() => onEdit(idea)} onDelete={() => onDelete(idea)} meId={meId} onClaim={() => onClaim(idea)} onCancelClaim={() => onCancelClaim(idea)} onBuy={() => onBuy(idea)} /></article>)}</div></section>}
+      {shared.length > 0 && <section><h3 className="mb-3 text-xl font-bold">Compartidas conmigo</h3><div className="wishlist-grid grid gap-4">{shared.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} readOnly onEdit={() => {}} onDelete={() => {}} meId={meId} onClaim={() => onClaim(idea)} onCancelClaim={() => onCancelClaim(idea)} onBuy={() => onBuy(idea)} /></article>)}</div></section>}
+    </div>;
+  }
+  const grouped = Object.entries(ideas.reduce<Record<string, GiftIdea[]>>((groups, idea) => { (groups[idea.recipientName] ??= []).push(idea); return groups; }, {}));
+  return <div className="space-y-6">
+    {ideas.length === 0 && sharedIdeas.length === 0 && <div className="rounded-2xl bg-moss p-6"><p className="text-xl font-semibold">Aún no tienes ideas</p><p className="mt-1 opacity-70">Guarda aquí regalos que se te ocurran.</p></div>}
+    {grouped.map(([recipient, entries]) => <section key={recipient}><h3 className="mb-3 text-xl font-bold">{recipient}{entries.every(idea => !idea.recipientProfileId) && <span className="ml-2 text-sm font-normal opacity-70">(perfil eliminado)</span>}</h3><div className="wishlist-grid grid gap-4">{entries.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} onEdit={() => onEdit(idea)} onDelete={() => onDelete(idea)} meId={meId} onClaim={() => onClaim(idea)} onCancelClaim={() => onCancelClaim(idea)} onBuy={() => onBuy(idea)} /></article>)}</div></section>)}
+    {sharedIdeas.length > 0 && <section><h3 className="mb-3 text-xl font-bold">Compartidas conmigo</h3><div className="wishlist-grid grid gap-4">{sharedIdeas.map(idea => <article key={idea.id} className="item-card rounded-2xl bg-moss"><IdeaCard idea={idea} readOnly onEdit={() => {}} onDelete={() => {}} meId={meId} onClaim={() => onClaim(idea)} onCancelClaim={() => onCancelClaim(idea)} onBuy={() => onBuy(idea)} /></article>)}</div></section>}
+  </div>;
+}
+
+function IdeaCard({ idea, onEdit, onDelete, readOnly = false, meId, onClaim, onCancelClaim, onBuy }: { idea: GiftIdea; onEdit: () => void; onDelete: () => void; readOnly?: boolean; meId: number; onClaim: () => void; onCancelClaim: () => void; onBuy: () => void }) {
+  const myReservation = idea.reservedBy?.id === meId;
   return <div className="item-card-content p-5">
     {idea.imagePath && <div className="-mx-5 -mt-5 mb-4"><img src={appAssetUrl(idea.imagePath)} alt="" className="h-48 w-full bg-white object-contain p-3" loading="lazy" /></div>}
-    <div className="flex items-start justify-between gap-3"><div><h3 className="text-xl font-bold">{idea.title}</h3>{idea.labels.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{idea.labels.map(label => <span key={label.name} className={`rounded-full px-3 py-1 text-sm font-medium ${labelClass(label.color)}`}>{label.name}</span>)}</div>}</div></div>
+    <div className="flex items-start justify-between gap-3"><div>{(readOnly || idea.sharedBy) && <p className="mb-1 text-sm font-semibold opacity-70">Para {idea.recipientName}</p>}<h3 className="text-xl font-bold">{idea.title}</h3>{idea.labels.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{idea.labels.map(label => <span key={label.name} className={`rounded-full px-3 py-1 text-sm font-medium ${labelClass(label.color)}`}>{label.name}</span>)}</div>}</div></div>
     {idea.price != null && <p className="mt-3 text-lg font-semibold">{new Intl.NumberFormat('es', { style: 'currency', currency: idea.currency || 'EUR' }).format(idea.price)}</p>}
     {idea.notes && <p className="mt-3 whitespace-pre-wrap">{idea.notes}</p>}{idea.url && <a className="mt-3 inline-block font-semibold underline decoration-ribbon underline-offset-4" href={idea.url} target="_blank" rel="noreferrer">Ver enlace ↗</a>}
-    <div className="mt-4 flex gap-2"><button className={`${btn} bg-paper`} onClick={onEdit}>Editar</button><button className={`${btn} text-ribbon`} onClick={onDelete}>Borrar</button></div>
+    {idea.sharedBy && <p className="mt-3 text-sm opacity-70">Compartida por {idea.sharedBy.avatar} {idea.sharedBy.name}</p>}
+    {idea.ownerDeleted && <p className="mt-3 rounded-xl bg-paper/70 p-3 text-sm opacity-80">Idea eliminada por {idea.deletedByOwnerName || 'su autor'}.</p>}
+    {idea.boughtAt ? <div role="status" className="reservation-row mt-4 rounded-xl bg-paper/70 p-3 font-semibold">{idea.boughtBy?.avatar ?? '🎁'} Comprado por {idea.boughtBy?.name ?? 'otra persona'}</div> : <div className="reservation-row mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-paper/70 p-3">{idea.reservedBy ? <p className="font-semibold">{idea.reservedBy.avatar} Reservado por {idea.reservedBy.name}</p> : <p className="opacity-70">¿Quieres comprarlo?</p>}{idea.reservedBy ? myReservation ? <div className="flex flex-wrap gap-2"><button className={`${btn} bg-moss`} onClick={onCancelClaim}>Quitar mi reserva</button><button className={`${btn} bg-ribbon text-white`} onClick={onBuy}>Comprado</button></div> : null : <button className={primary} onClick={onClaim}>¡Me lo pido!</button>}</div>}
+    {!readOnly && <div className="mt-4 flex gap-2"><button className={`${btn} bg-paper`} onClick={onEdit}>Editar</button><button className={`${btn} text-ribbon`} onClick={onDelete}>Borrar</button></div>}
+  </div>;
+}
+
+type AutocompleteOption = { value: string; label: string; avatar?: string; color?: string; detail?: string; isNew?: boolean };
+function AutocompleteMultiSelect({ value, options, onChange, title, inputLabel, listLabel, inputId, placeholder, emptyText, helpText, maxLength, showWhenEmpty, createOption, normalize = text => text, normalizeInput = text => text, removeLabel, separatorKey = ',', defaultChoice }: {
+  value: string[]; options: AutocompleteOption[]; onChange: (values: string[]) => void; title: string; inputLabel: string; listLabel: string; inputId: string;
+  placeholder: string; emptyText: string; helpText: string; maxLength: number; showWhenEmpty: (option: AutocompleteOption) => boolean;
+  createOption?: (query: string) => AutocompleteOption | null; normalize?: (text: string) => string; normalizeInput?: (text: string) => string; removeLabel: (option: AutocompleteOption) => string; separatorKey?: string | null;
+  defaultChoice?: (matches: AutocompleteOption[], created: AutocompleteOption | null) => AutocompleteOption | undefined;
+}) {
+  const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const normalizedQuery = normalize(query.trim());
+  const selectedValues = new Set(value);
+  const selected = value.map(selectedValue => options.find(option => option.value === selectedValue)).filter((option): option is AutocompleteOption => !!option);
+  const matches = options.filter(option => !selectedValues.has(option.value)
+    && (normalizedQuery ? option.label.toLocaleLowerCase('es').includes(normalizedQuery.toLocaleLowerCase('es')) : showWhenEmpty(option)));
+  const exactMatch = options.some(option => option.label.toLocaleLowerCase('es') === normalizedQuery.toLocaleLowerCase('es'));
+  const create = normalizedQuery && !exactMatch && !selectedValues.has(normalizedQuery) ? createOption?.(normalizedQuery) ?? null : null;
+  const choices = [...matches, ...(create ? [create] : [])];
+  const add = (option: AutocompleteOption) => {
+    if (!selectedValues.has(option.value)) onChange([...value, option.value]);
+    setQuery(''); setActiveIndex(-1); setOpen(true);
+  };
+  return <div className="space-y-1">
+    <span className="font-semibold">{title}</span>
+    <div className="relative" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
+      <div className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border border-ink/20 bg-white px-3 py-2 focus-within:outline-2 focus-within:outline-ribbon">
+        {selected.map(option => <span key={option.value} className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium ${option.color ? labelClass(option.color) : 'bg-moss'}`}>
+          {option.avatar && `${option.avatar} `}{option.label}<button type="button" className="rounded-full px-1 text-xs leading-none opacity-70 hover:bg-black/10 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current" aria-label={removeLabel(option)} onClick={() => onChange(value.filter(selectedValue => selectedValue !== option.value))}>×</button>
+        </span>)}
+        <input className="min-w-28 flex-1 border-0 bg-transparent px-1 py-1 text-base outline-none" value={query} maxLength={maxLength}
+          placeholder={value.length ? '' : placeholder} role="combobox" aria-label={inputLabel} aria-autocomplete="list"
+          aria-expanded={open} aria-controls={inputId} onFocus={() => setOpen(true)}
+          onChange={event => { setQuery(normalizeInput(event.target.value)); setOpen(true); setActiveIndex(-1); }}
+          onKeyDown={event => {
+            if (event.key === 'Backspace' && !query && value.length) { event.preventDefault(); onChange(value.slice(0, -1)); }
+            else if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); setActiveIndex(index => Math.min(index + 1, choices.length - 1)); }
+            else if (event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); setActiveIndex(index => Math.max(index - 1, 0)); }
+            else if (event.key === 'Enter' || separatorKey && event.key === separatorKey) { event.preventDefault(); if (choices.length) add((open ? choices[activeIndex] : undefined) ?? defaultChoice?.(matches, create) ?? choices[0]); }
+            else if (event.key === 'Escape') setOpen(false);
+          }} />
+        <button type="button" className="px-2 text-ink/70" aria-label={`Mostrar ${listLabel.toLocaleLowerCase('es')}`} aria-expanded={open} onClick={() => setOpen(show => !show)}>▾</button>
+      </div>
+      {open && <ul id={inputId} role="listbox" aria-label={listLabel} className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-ink/15 bg-white p-2 shadow-lg">
+        {choices.length ? choices.map((option, index) => <li key={option.value}><button type="button" role="option" aria-selected={index === activeIndex} onMouseDown={event => event.preventDefault()} onClick={() => add(option)} className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-moss ${index === activeIndex ? 'bg-moss/70' : ''}`}>
+          <span>{option.avatar && `${option.avatar} `}{option.color && <span className={`mr-2 rounded-md px-2 py-1 text-sm ${labelClass(option.color)}`}>{option.label}</span>}{!option.color && option.label}</span>{(option.detail || option.isNew) && <span className="text-xs opacity-70">{option.detail || 'Crear etiqueta'}</span>}
+        </button></li>) : <li className="px-3 py-2 text-sm opacity-60">{emptyText}</li>}
+      </ul>}
+    </div>
+    <span className="block text-sm opacity-70">{helpText}</span>
   </div>;
 }
 
 function LabelPicker({ value, options, onChange }: { value: string[]; options: Label[]; onChange: (labels: string[]) => void }) {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
-  const normalizedQuery = query.trim().toLowerCase();
-  const selectedNames = new Set(value);
-  const matches = options.filter(label => !selectedNames.has(label.name) && (!normalizedQuery || label.name.includes(normalizedQuery)));
-  const exactMatch = options.some(label => label.name === normalizedQuery);
-  const createNew = !!normalizedQuery && !exactMatch && !selectedNames.has(normalizedQuery);
   const usedColors = new Set(options.map(label => label.color));
-  const selectedLabels = value.map(name => {
-    const existing = options.find(label => label.name === name);
-    if (existing) return existing;
-    const color = allocateLabelColor(name, usedColors);
-    usedColors.add(color);
-    return { name, color };
-  });
-  const add = (name: string) => {
-    const normalized = name.trim().toLowerCase();
-    if (normalized && !selectedNames.has(normalized)) onChange([...value, normalized]);
-    setQuery('');
-    setActiveIndex(-1);
-    setOpen(true);
-  };
-  const choices = [
-    ...matches.map(label => ({ ...label, create: false })),
-    ...(createNew ? [{ name: normalizedQuery, color: allocateLabelColor(normalizedQuery, usedColors), create: true }] : []),
-  ];
-  return <div className="space-y-1">
-    <span className="font-semibold">Etiquetas</span>
-    <div className="relative" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
-      <div className="flex min-h-12 flex-wrap items-center gap-2 rounded-xl border border-ink/20 bg-white px-3 py-2 focus-within:outline-2 focus-within:outline-ribbon">
-        {selectedLabels.map(label => <span key={label.name} className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-sm font-medium ${labelClass(label.color)}`}>
-          {label.name}<button type="button" className="rounded-full px-1 text-xs leading-none opacity-70 hover:bg-black/10 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current" aria-label={`Quitar etiqueta ${label.name}`} onClick={() => onChange(value.filter(name => name !== label.name))}>×</button>
-        </span>)}
-        <input
-          className="min-w-28 flex-1 border-0 bg-transparent px-1 py-1 text-base outline-none"
-          value={query}
-          maxLength={60}
-          placeholder={value.length ? '' : 'Escribe o elige etiquetas'}
-          role="combobox"
-          aria-label="Añadir etiquetas"
-          aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls="item-label-options"
-          onFocus={() => setOpen(true)}
-          onChange={event => { setQuery(event.target.value.toLowerCase()); setOpen(true); setActiveIndex(-1); }}
-          onKeyDown={event => {
-            if (event.key === 'Backspace' && !query && value.length) {
-              event.preventDefault(); onChange(value.slice(0, -1));
-            } else if (event.key === 'ArrowDown') {
-              event.preventDefault(); setOpen(true); setActiveIndex(index => Math.min(index + 1, choices.length - 1));
-            } else if (event.key === 'ArrowUp') {
-              event.preventDefault(); setOpen(true); setActiveIndex(index => Math.max(index - 1, 0));
-            } else if (event.key === 'Enter' || event.key === ',') {
-              event.preventDefault();
-              const choice = open ? choices[activeIndex] : undefined;
-              add(choice?.name ?? (createNew ? normalizedQuery : matches[0]?.name ?? normalizedQuery));
-            } else if (event.key === 'Escape') setOpen(false);
-          }}
-        />
-        <button type="button" className="px-2 text-ink/70" aria-label="Mostrar etiquetas sugeridas" aria-expanded={open} onClick={() => setOpen(show => !show)}>▾</button>
-      </div>
-      {open && <ul id="item-label-options" role="listbox" aria-label="Etiquetas sugeridas" className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-xl border border-ink/15 bg-white p-2 shadow-lg">
-        {choices.length ? choices.map((choice, index) => <li key={`${choice.create ? 'new' : 'existing'}-${choice.name}`}>
-          <button type="button" role="option" aria-selected={index === activeIndex} onMouseDown={event => event.preventDefault()} onClick={() => add(choice.name)} className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-moss ${index === activeIndex ? 'bg-moss/70' : ''}`}>
-            <span className={`rounded-md px-2 py-1 text-sm ${labelClass(choice.color)}`}>{choice.name}</span>
-            {choice.create && <span className="text-sm opacity-70">Crear etiqueta</span>}
-          </button>
-        </li>) : <li className="px-3 py-2 text-sm opacity-60">No hay más sugerencias</li>}
-      </ul>}
-    </div>
-    <span className="block text-sm opacity-70">Escribe y pulsa Enter para añadir; puedes elegir varias.</span>
-  </div>;
+  const available = [...options.map(label => ({ value: label.name, label: label.name, color: label.color }))];
+  for (const name of value) if (!available.some(option => option.value === name)) {
+    const color = allocateLabelColor(name, usedColors); usedColors.add(color);
+    available.push({ value: name, label: name, color });
+  }
+  return <AutocompleteMultiSelect value={value} options={available} onChange={next => onChange(next.map(name => name.toLowerCase()))}
+    title="Etiquetas" inputLabel="Añadir etiquetas" listLabel="Etiquetas sugeridas" inputId="item-label-options"
+    placeholder="Escribe o elige etiquetas" emptyText="No hay más sugerencias" helpText="Escribe y pulsa Enter para añadir; puedes elegir varias."
+    maxLength={60} showWhenEmpty={() => true} normalize={text => text.toLowerCase()} normalizeInput={text => text.toLowerCase()}
+    createOption={query => {
+      if (!query || available.some(option => option.value === query)) return null;
+      return { value: query, label: query, color: allocateLabelColor(query, usedColors), isNew: true };
+    }} removeLabel={option => `Quitar etiqueta ${option.label}`} defaultChoice={(matches, created) => created ?? matches[0]} />;
 }
 
-function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | null; onClose: () => void; onSaved: () => void; ideaRecipientId?: number }) {
+function SharePicker({ options, value, onChange, recipientId }: { options: ShareProfile[]; value: number[]; onChange: (profileIds: number[]) => void; recipientId: number }) {
+  const eligible = options.filter(profile => profile.id !== recipientId);
+  const choices = eligible.map(profile => ({ value: String(profile.id), label: profile.name, avatar: profile.avatar, detail: profile.isFamily ? undefined : 'Fuera de tu familia' }));
+  return <AutocompleteMultiSelect value={value.map(String)} options={choices} onChange={next => onChange(next.map(Number))}
+    title="Compartir con" inputLabel="Buscar personas para compartir" listLabel="Perfiles para compartir" inputId="share-profile-options"
+    placeholder="Escribe un nombre" emptyText="No se encontraron perfiles" helpText="Puedes compartir con varias personas. Si alguien está fuera de tu familia, te pediremos confirmación."
+    maxLength={30} showWhenEmpty={option => !!eligible.find(profile => String(profile.id) === option.value)?.isFamily}
+    normalize={text => text.toLocaleLowerCase('es')} separatorKey={null} removeLabel={option => `Quitar a ${option.label}`} />;
+}
+
+function ItemEditor({ item, onClose, onSaved, ideaRecipientId, ideaRecipientName, onIdeaBack, ideaSharingLocked = false, ideaSharedWith = [] }: { item: Item | null; onClose: () => void; onSaved: () => void; ideaRecipientId?: number; ideaRecipientName?: string; onIdeaBack?: () => void; ideaSharingLocked?: boolean; ideaSharedWith?: ShareProfile[] }) {
   const [draft, setDraft] = useState<ItemDraft>(() => item ? {
     title: item.title, url: item.url ?? '', imagePath: item.imagePath ?? '', price: item.price == null ? '' : String(item.price),
     currency: item.currency || 'EUR', rating: item.rating, notes: item.notes ?? '', labels: item.labels.map(label => label.name),
@@ -589,7 +641,10 @@ function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | 
   const [error, setError] = useState('');
   const [scrapeNotice, setScrapeNotice] = useState('');
   const [labels, setLabels] = useState<Label[]>([]);
+  const [shareOptions, setShareOptions] = useState<ShareProfile[]>([]);
+  const [sharedWithProfileIds, setSharedWithProfileIds] = useState<number[]>(ideaSharedWith.map(profile => profile.id));
   useEffect(() => { api<Label[]>('/labels').then(setLabels).catch(() => {}); }, []);
+  useEffect(() => { if (ideaRecipientId !== undefined) api<ShareProfile[]>('/profiles/share-options').then(setShareOptions).catch(() => {}); }, [ideaRecipientId]);
   const set = (key: keyof ItemDraft, value: string | number) => setDraft(d => ({ ...d, [key]: value }));
   const scrape = async () => {
     setError(''); setScrapeNotice(''); setScraping(true);
@@ -632,9 +687,14 @@ function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | 
   };
   const save = async (event: FormEvent) => {
     event.preventDefault(); setSaving(true); setError('');
-    const payload = { ...draft, price: draft.price.trim() === '' ? null : draft.price, imagePath: draft.imagePath || null, url: draft.url || null, notes: draft.notes || null };
+    const payload = { ...draft, price: draft.price.trim() === '' ? null : draft.price, imagePath: draft.imagePath || null, url: draft.url || null, notes: draft.notes || null,
+      ...(ideaRecipientId !== undefined ? { sharedWithProfileIds } : {}) };
     try {
       if (ideaRecipientId !== undefined) {
+        const currentShareOptions = await api<ShareProfile[]>('/profiles/share-options');
+        setShareOptions(currentShareOptions);
+        const externalNames = currentShareOptions.filter(profile => sharedWithProfileIds.includes(profile.id) && !profile.isFamily).map(profile => profile.name);
+        if (externalNames.length && !window.confirm(`Compartir esta idea con ${externalNames.join(', ')} permitirá que ${externalNames.length === 1 ? 'esta persona la vea' : 'estas personas la vean'}, aunque ${externalNames.length === 1 ? 'no forme' : 'no formen'} parte de tu familia. ¿Continuar?`)) return;
         if (item) await api(`/ideas/${item.id}`, payload, 'PUT'); else await api(`/profiles/${ideaRecipientId}/ideas`, payload);
       } else if (item) await api(`/items/${item.id}`, payload, 'PUT'); else await api('/items', payload);
       onSaved();
@@ -644,7 +704,7 @@ function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | 
   };
   return <div className="fixed inset-0 z-10 overflow-y-auto bg-ink/50 p-4" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
     <section role="dialog" aria-modal="true" aria-labelledby="editor-title" className="modal-panel mx-auto my-5 max-w-xl rounded-2xl bg-paper p-5 shadow-xl sm:p-7">
-      <div className="mb-5 flex items-center justify-between gap-3"><h2 id="editor-title" className="text-2xl font-bold">{imagePaneOpen ? 'Añadir imagen' : ideaRecipientId !== undefined ? item ? 'Editar idea' : 'Añadir una idea' : item ? 'Editar deseo' : 'Añadir un deseo'}</h2><button className={`${btn} bg-moss`} onClick={onClose} aria-label="Cerrar">×</button></div>
+      <div className="mb-5 flex items-center justify-between gap-3"><div><h2 id="editor-title" className="text-2xl font-bold">{imagePaneOpen ? 'Añadir imagen' : ideaRecipientId !== undefined ? item ? 'Editar idea' : 'Añadir una idea' : item ? 'Editar deseo' : 'Añadir un deseo'}</h2>{ideaRecipientId !== undefined && <p className="mt-1 text-sm opacity-70">{onIdeaBack ? 'Paso 2 de 2 · ' : ''}Para {ideaRecipientName ?? 'la persona elegida'}</p>}</div><button className={`${btn} bg-moss`} onClick={onClose} aria-label="Cerrar">×</button></div>
       {imagePaneOpen ? <div className="space-y-4">
         <div onDragOver={e => { e.preventDefault(); setImageDragOver(true); }} onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setImageDragOver(false); }} onDrop={e => { e.preventDefault(); setImageDragOver(false); const file = Array.from(e.dataTransfer.files).find(candidate => candidate.type.startsWith('image/')); if (file) void uploadImage(file); }} className={`rounded-2xl border-2 border-dashed p-6 text-center transition-colors sm:p-8 ${imageDragOver ? 'border-ribbon bg-ribbon/10' : 'border-ink/30 bg-white/40'}`}>
           <p className="mb-4 text-lg font-semibold">Arrastra aquí la foto</p>
@@ -668,10 +728,11 @@ function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | 
         {item && <div className="editor-url-row flex items-end gap-2"><label className="block min-w-0 flex-1 space-y-1"><span className="font-semibold">Enlace</span><input className={input} type="url" value={draft.url} onChange={e => set('url', e.target.value)} /></label><button type="button" className={`${btn} bg-ink text-white`} disabled={!draft.url || scraping} onClick={scrape}>{scraping ? 'Buscando…' : 'Actualizar datos'}</button></div>}
         <label className="block space-y-1"><span className="font-semibold">Precio</span><input className={input} inputMode="decimal" type="text" value={draft.price} onChange={e => set('price', e.target.value)} /><span className="block text-sm opacity-70">En euros por defecto; al pegar un enlace intentaremos detectar la moneda.</span></label>
         <LabelPicker value={draft.labels} options={labels} onChange={next => setDraft(draftState => ({ ...draftState, labels: next }))} />
+        {ideaRecipientId !== undefined && (ideaSharingLocked ? <div className="rounded-xl bg-moss p-3"><p className="font-semibold">Compartir con</p><p className="mt-1 text-sm opacity-70">La idea está comprada y no se puede retirar el acceso.</p><p className="mt-2">{ideaSharedWith.length ? ideaSharedWith.map(profile => `${profile.avatar} ${profile.name}`).join(', ') : 'Nadie más tiene acceso.'}</p></div> : <SharePicker options={shareOptions} value={sharedWithProfileIds} onChange={setSharedWithProfileIds} recipientId={ideaRecipientId} />)}
         {ideaRecipientId === undefined && <fieldset><legend className="mb-1 font-semibold">¿Cuánto lo quieres?</legend><div className="flex gap-1" role="radiogroup" aria-label="Valoración">{[1, 2, 3, 4, 5].map(n => <button key={n} type="button" role="radio" aria-checked={draft.rating === n} aria-label={`${n} de 5`} onClick={() => set('rating', n)} className={`rounded px-2 py-1 text-2xl ${n <= draft.rating ? 'text-ribbon' : 'opacity-30'}`}>★</button>)}</div></fieldset>}
         <label className="block space-y-1"><span className="font-semibold">Notas</span><textarea className={input} rows={3} value={draft.notes} onChange={e => set('notes', e.target.value)} maxLength={2000} /></label>
         {error && <p role="alert" className="rounded-xl bg-ribbon/10 p-3 text-ribbon">{error}</p>}
-        <div className="flex gap-3 pt-2"><button type="button" className={`${btn} bg-moss`} onClick={onClose}>Cancelar</button><button className={`${primary} flex-1`} disabled={saving || (!draft.title.trim() && !draft.url.trim())}>{saving ? 'Guardando…' : ideaRecipientId !== undefined ? 'Guardar idea' : 'Guardar deseo'}</button></div>
+        <div className="flex flex-wrap gap-3 pt-2">{onIdeaBack && <button type="button" className={`${btn} bg-moss`} onClick={onIdeaBack}>← Cambiar destinatario</button>}<button type="button" className={`${btn} bg-moss`} onClick={onClose}>Cancelar</button><button className={`${primary} flex-1`} disabled={saving || (!draft.title.trim() && !draft.url.trim())}>{saving ? 'Guardando…' : ideaRecipientId !== undefined ? 'Guardar idea' : 'Guardar deseo'}</button></div>
       </form>
       </>}
     </section>
@@ -680,11 +741,21 @@ function ItemEditor({ item, onClose, onSaved, ideaRecipientId }: { item: Item | 
 
 function errorText(error: unknown) { return error instanceof Error ? error.message : 'Algo ha fallado'; }
 
-function IdeaEditor({ idea, recipientId, onClose, onSaved }: { idea: GiftIdea | null; recipientId: number; onClose: () => void; onSaved: () => void }) {
+function IdeaRecipientStep({ profiles, onChoose, onClose }: { profiles: Profile[]; onChoose: (profile: Profile) => void; onClose: () => void }) {
+  return <div className="fixed inset-0 z-10 overflow-y-auto bg-ink/50 p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <section role="dialog" aria-modal="true" aria-labelledby="idea-recipient-title" className="modal-panel mx-auto my-5 max-w-xl rounded-2xl bg-paper p-5 shadow-xl sm:p-7">
+      <div className="mb-5 flex items-center justify-between gap-3"><div><h2 id="idea-recipient-title" className="text-2xl font-bold">Añadir una idea</h2><p className="mt-1 text-sm opacity-70">Paso 1 de 2 · Elige para quién es el regalo</p></div><button className={`${btn} bg-moss`} onClick={onClose} aria-label="Cerrar">×</button></div>
+      {profiles.length ? <div className="grid grid-cols-2 gap-3">{profiles.map(profile => <button key={profile.id} type="button" className="flex items-center gap-3 rounded-xl bg-moss p-4 text-left font-semibold" onClick={() => onChoose(profile)}><span className="text-3xl">{profile.avatar}</span>{profile.name}</button>)}</div> : <p className="rounded-xl bg-moss p-4">No hay otros perfiles de tu familia para elegir.</p>}
+      <div className="mt-5 flex justify-end"><button type="button" className={`${btn} bg-paper`} onClick={onClose}>Cancelar</button></div>
+    </section>
+  </div>;
+}
+
+function IdeaEditor({ idea, recipientId, recipientName, onClose, onSaved, onBack }: { idea: GiftIdea | null; recipientId: number; recipientName: string; onClose: () => void; onSaved: () => void; onBack?: () => void }) {
   const item: Item | null = idea ? {
     id: idea.id, profileId: 0, title: idea.title, url: idea.url, imagePath: idea.imagePath,
     price: idea.price, currency: idea.currency, rating: 3, notes: idea.notes,
     category: null, labels: idea.labels, alternatives: [], reservedBy: null,
   } : null;
-  return <ItemEditor item={item} ideaRecipientId={recipientId} onClose={onClose} onSaved={onSaved} />;
+  return <ItemEditor item={item} ideaRecipientId={recipientId} ideaRecipientName={recipientName} onIdeaBack={onBack} ideaSharingLocked={!!idea?.boughtAt} ideaSharedWith={idea?.sharedWith} onClose={onClose} onSaved={onSaved} />;
 }
