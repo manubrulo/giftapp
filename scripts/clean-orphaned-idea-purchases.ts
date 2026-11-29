@@ -64,6 +64,11 @@ function askHidden(label: string): Promise<string> {
 }
 
 const baseUrl = (process.env.API_BASE_URL ?? 'http://127.0.0.1:3000').replace(/\/+$/, '');
+
+function safeTerminalText(value: string) {
+  return value.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ');
+}
+
 const profilesResponse = await fetch(`${baseUrl}/api/profiles`);
 const profiles = profilesResponse.ok ? await profilesResponse.json() as Array<{ id: number; name: string; role: string; hasPin: boolean }> : [];
 let profileIdInput = process.env.GIFTAPP_ADMIN_PROFILE_ID;
@@ -92,7 +97,7 @@ const login = await fetch(`${baseUrl}/api/login`, {
 });
 const loginBody = await login.json().catch(() => ({})) as { me?: { role?: string }; error?: string };
 if (!login.ok || loginBody.me?.role !== 'admin') {
-  console.error(loginBody.error ?? 'No se pudo iniciar sesión con un perfil administrador.');
+  console.error(`No se pudo iniciar sesión con un perfil administrador (HTTP ${login.status}).`);
   process.exit(1);
 }
 const cookie = login.headers.get('set-cookie')?.match(/(?:^|;\s*)sid=([^;]+)/)?.[1];
@@ -108,26 +113,25 @@ try {
     if (!/^s[ií]?$/i.test(confirmation)) console.log('Operación cancelada.');
     else {
       const response = await request('/api/admin/ideas/orphaned-purchases/clean-self', 'POST');
-      const result = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) {
-        console.error(result.error ?? `La API respondió ${response.status}.`);
+        console.error(`No se pudieron limpiar las compras huérfanas (HTTP ${response.status}).`);
         process.exitCode = 1;
       } else console.log('Operación completada. No se mostraron ni devolvieron datos de regalos.');
     }
   } else {
     const listed = await request('/api/admin/ideas/orphaned-purchases');
-    const body = await listed.json().catch(() => ({})) as OrphanedPurchase[] | { error?: string };
+    const body = await listed.json().catch(() => ({})) as OrphanedPurchase[] | Record<string, never>;
     if (!listed.ok || !Array.isArray(body)) {
-      console.error((body as { error?: string }).error ?? `La API respondió ${listed.status}.`);
+      console.error(`No se pudieron consultar las compras huérfanas (HTTP ${listed.status}).`);
       process.exitCode = 1;
     } else if (action === 'list') {
       if (!body.length) console.log('No hay compras huérfanas visibles para este perfil administrador.');
       else console.table(body.map(purchase => ({
         id: purchase.id,
-        regalo: purchase.title,
-        destinatario: purchase.recipientName,
-        creador: purchase.ideaCreatorName,
-        compradorEliminado: purchase.buyerName,
+        regalo: safeTerminalText(purchase.title),
+        destinatario: safeTerminalText(purchase.recipientName),
+        creador: safeTerminalText(purchase.ideaCreatorName),
+        compradorEliminado: safeTerminalText(purchase.buyerName),
         ideaEliminada: !!purchase.deletedAt,
       })));
     } else {
@@ -136,13 +140,12 @@ try {
         console.error('No encontramos esa compra huérfana entre las que este perfil puede administrar.');
         process.exitCode = 1;
       } else {
-        const confirmation = await ask(`¿Limpiar la compra huérfana «${purchase.title}» para ${purchase.recipientName}? [s/N] `);
+        const confirmation = await ask(`¿Limpiar la compra huérfana «${safeTerminalText(purchase.title)}» para ${safeTerminalText(purchase.recipientName)}? [s/N] `);
         if (!/^s[ií]?$/i.test(confirmation)) console.log('Operación cancelada.');
         else {
           const removed = await request(`/api/admin/ideas/orphaned-purchases/${purchase.id}`, 'DELETE');
-          const result = await removed.json().catch(() => ({})) as { error?: string };
           if (!removed.ok) {
-            console.error(result.error ?? `La API respondió ${removed.status}.`);
+            console.error(`No se pudo limpiar la compra huérfana (HTTP ${removed.status}).`);
             process.exitCode = 1;
           } else {
             console.log(purchase.deletedAt
