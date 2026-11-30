@@ -63,7 +63,8 @@ function askHidden(label: string): Promise<string> {
   });
 }
 
-const baseUrl = (process.env.API_BASE_URL ?? 'http://127.0.0.1:3000').replace(/\/+$/, '');
+let baseUrl = process.env.API_BASE_URL ?? 'http://127.0.0.1:3000';
+while (baseUrl.endsWith('/')) baseUrl = baseUrl.slice(0, -1);
 
 function safeTerminalText(value: string) {
   return value.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ');
