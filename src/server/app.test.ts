@@ -14,7 +14,7 @@ let alice: { id: number; cookie: string };
 let bob: { id: number; cookie: string };
 
 before(async () => { await app.ready(); });
-beforeEach(() => db.exec('DELETE FROM claims; DELETE FROM alternatives; DELETE FROM items; DELETE FROM sessions; DELETE FROM family_memberships; DELETE FROM families; DELETE FROM profiles;'));
+beforeEach(() => db.exec('DELETE FROM idea_purchases; DELETE FROM idea_claims; DELETE FROM idea_shares; DELETE FROM idea_labels; DELETE FROM gift_ideas; DELETE FROM claims; DELETE FROM alternatives; DELETE FROM items; DELETE FROM sessions; DELETE FROM family_memberships; DELETE FROM families; DELETE FROM profiles;'));
 after(async () => { await app.close(); db.close(); rmSync(dataDir, { recursive: true, force: true }); });
 
 async function profile(name: string, pin?: string, joinTestFamily = true) {
@@ -335,6 +335,178 @@ test('gift ideas are private, editable by their author, and survive recipient de
   assert.equal(second.statusCode, 201);
   assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/profiles/${author.id}`, headers: headers(admin.cookie) })).statusCode, 200);
   assert.equal((db.prepare('SELECT count(*) AS count FROM gift_ideas WHERE owner_profile_id = ?').get(author.id) as { count: number }).count, 0);
+});
+
+test('gift ideas are visible only to selected profiles and disappear when sharing is removed', async () => {
+  const author = await profile('Autora comparte');
+  const recipient = await profile('Destinataria comparte');
+  const familySharee = await profile('Familiar autorizada');
+  const familyNonSharee = await profile('Familiar sin permiso');
+  const external = await profile('Externa autorizada', undefined, false);
+  const headers = (cookie: string) => ({ cookie });
+  const options = await app.inject({ method: 'GET', url: '/api/profiles/share-options', headers: headers(author.cookie) });
+  assert.equal(options.statusCode, 200);
+  assert.equal(options.json().find((profile: any) => profile.id === familySharee.id).isFamily, 1);
+  assert.equal(options.json().find((profile: any) => profile.id === external.id).isFamily, 0);
+  assert.equal(options.json().some((profile: any) => profile.id === author.id), false);
+  const create = await app.inject({ method: 'POST', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(author.cookie), payload: {
+    title: 'Rompecabezas familiar', sharedWithProfileIds: [familySharee.id, familySharee.id, external.id],
+  } });
+  assert.equal(create.statusCode, 201, create.body);
+  const idea = create.json();
+  assert.deepEqual(idea.sharedWith.map((profile: any) => profile.id).sort(), [familySharee.id, external.id].sort());
+  const privateCreate = await app.inject({ method: 'POST', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(author.cookie), payload: { title: 'Idea que sigue privada' } });
+  assert.equal(privateCreate.statusCode, 201, privateCreate.body);
+  const privateIdeaId = privateCreate.json().id;
+
+  const inbox = await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(external.cookie) });
+  assert.equal(inbox.statusCode, 200);
+  assert.equal(inbox.json()[0].title, 'Rompecabezas familiar');
+  assert.equal(inbox.json()[0].sharedBy.name, 'Autora comparte');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(familyNonSharee.cookie) })).json().length, 0);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(familyNonSharee.cookie) })).json().length, 0);
+  const familyIdeas = await app.inject({ method: 'GET', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(familySharee.cookie) });
+  assert.deepEqual(familyIdeas.json().map((entry: any) => entry.id), [idea.id]);
+  assert.equal(familyIdeas.body.includes('Idea que sigue privada'), false);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(external.cookie) })).statusCode, 404);
+
+  db.prepare('DELETE FROM family_memberships WHERE profile_id = ?').run(familySharee.id);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(familySharee.cookie) })).json()[0].id, idea.id);
+
+  const selfShare = await app.inject({ method: 'PUT', url: `/api/ideas/${idea.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [author.id] } });
+  assert.equal(selfShare.statusCode, 400);
+  const missingProfile = await app.inject({ method: 'PUT', url: `/api/ideas/${idea.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [999999] } });
+  assert.equal(missingProfile.statusCode, 400);
+
+  const unshared = await app.inject({ method: 'PUT', url: `/api/ideas/${idea.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [] } });
+  assert.equal(unshared.statusCode, 200, unshared.body);
+  assert.deepEqual(unshared.json().sharedWith, []);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(external.cookie) })).json().length, 0);
+  const familyId = (db.prepare("SELECT id FROM families WHERE name = 'Pruebas'").get() as { id: number }).id;
+  db.prepare('INSERT INTO family_memberships (family_id, profile_id) VALUES (?, ?)').run(familyId, familySharee.id);
+  assert.equal((await app.inject({ method: 'GET', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(familySharee.cookie) })).json().length, 0);
+
+  const deletedProfileShare = await app.inject({ method: 'PUT', url: `/api/ideas/${idea.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [external.id] } });
+  assert.equal(deletedProfileShare.statusCode, 200);
+  db.prepare('DELETE FROM profiles WHERE id = ?').run(external.id);
+  assert.equal((db.prepare('SELECT count(*) AS count FROM idea_shares WHERE idea_id = ?').get(idea.id) as { count: number }).count, 0);
+});
+
+test('idea access, reservations, purchases, revocation, deletion history, and author purchases are enforced', async () => {
+  const author = await profile('Autora ideas');
+  const recipient = await profile('Destinataria ideas');
+  const sharee = await profile('Invitada ideas');
+  const outsider = await profile('Sin permiso ideas');
+  const headers = (cookie: string) => ({ cookie });
+  const create = async (title: string, sharedWithProfileIds: number[] = []) => {
+    const response = await app.inject({ method: 'POST', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(author.cookie), payload: { title, sharedWithProfileIds } });
+    assert.equal(response.statusCode, 201, response.body);
+    return response.json();
+  };
+
+  const privateIdea = await create('Idea privada');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(outsider.cookie) })).json().length, 0);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${privateIdea.id}/claim`, headers: headers(outsider.cookie), payload: {} })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${privateIdea.id}/purchase`, headers: headers(author.cookie), payload: {} })).statusCode, 409);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${privateIdea.id}/claim`, headers: headers(author.cookie), payload: {} })).statusCode, 201);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${privateIdea.id}/purchase`, headers: headers(author.cookie), payload: {} })).statusCode, 201);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/mine', headers: headers(author.cookie) })).json()[0].boughtBy.name, 'Autora ideas');
+  assert.equal((await app.inject({ method: 'POST', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(author.cookie), payload: { title: 'No compartir al destinatario', sharedWithProfileIds: [recipient.id] } })).statusCode, 400);
+
+  const shared = await create('Idea externa', [sharee.id]);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${shared.id}/claim`, headers: headers(sharee.cookie), payload: {} })).statusCode, 201);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${shared.id}/claim`, headers: headers(outsider.cookie), payload: {} })).statusCode, 404);
+  const unshareReserved = await app.inject({ method: 'PUT', url: `/api/ideas/${shared.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [] } });
+  assert.equal(unshareReserved.statusCode, 200, unshareReserved.body);
+  assert.equal((db.prepare('SELECT 1 FROM idea_claims WHERE idea_id = ?').get(shared.id)), undefined);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(sharee.cookie) })).json().length, 0);
+
+  await app.inject({ method: 'PUT', url: `/api/ideas/${shared.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [sharee.id] } });
+  await app.inject({ method: 'POST', url: `/api/ideas/${shared.id}/claim`, headers: headers(sharee.cookie), payload: {} });
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${shared.id}/purchase`, headers: headers(sharee.cookie), payload: {} })).statusCode, 201);
+  assert.equal((await app.inject({ method: 'PUT', url: `/api/ideas/${shared.id}`, headers: headers(author.cookie), payload: { sharedWithProfileIds: [] } })).statusCode, 409);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/mine', headers: headers(author.cookie) })).json().find((idea: any) => idea.id === shared.id).boughtBy.name, 'Invitada ideas');
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/ideas/${shared.id}`, headers: headers(author.cookie) })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/mine', headers: headers(author.cookie) })).json().some((idea: any) => idea.id === shared.id), false);
+  const notice = (await app.inject({ method: 'GET', url: '/api/notifications', headers: headers(sharee.cookie) })).json()[0];
+  assert.equal(notice.entityType, 'idea');
+  const history = await app.inject({ method: 'GET', url: '/api/purchases/mine', headers: headers(sharee.cookie) });
+  const historyEntry = history.json().find((purchase: any) => purchase.purchaseType === 'idea');
+  assert.equal(historyEntry.title, 'Idea externa');
+  assert.equal(historyEntry.recipientName, 'Destinataria ideas');
+  assert.equal(historyEntry.ideaCreatorName, 'Autora ideas');
+  assert.equal(historyEntry.ownerDeleted, true);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/ideas/purchases/${historyEntry.id}`, headers: headers(sharee.cookie) })).statusCode, 200);
+  assert.equal((db.prepare('SELECT 1 FROM gift_ideas WHERE id = ?').get(shared.id)), undefined);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/purchases/mine', headers: headers(sharee.cookie) })).json().some((purchase: any) => purchase.purchaseType === 'idea'), false);
+});
+
+test('admin cleanup lists orphaned idea purchases but never exposes the admin recipient’s own gift', async () => {
+  const admin = await profile('Admin limpieza', '1234');
+  const author = await profile('Autora limpieza');
+  const recipient = await profile('Destinatario limpieza');
+  const buyer = await profile('Comprador eliminado');
+  const headers = (cookie: string) => ({ cookie });
+  const createIdea = async (recipientId: number, title: string) => {
+    const created = await app.inject({ method: 'POST', url: `/api/profiles/${recipientId}/ideas`, headers: headers(author.cookie), payload: { title, sharedWithProfileIds: [buyer.id] } });
+    assert.equal(created.statusCode, 201, created.body);
+    return created.json();
+  };
+  const buy = async (ideaId: number) => {
+    assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${ideaId}/claim`, headers: headers(buyer.cookie), payload: {} })).statusCode, 201);
+    assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${ideaId}/purchase`, headers: headers(buyer.cookie), payload: {} })).statusCode, 201);
+    return (db.prepare('SELECT id FROM idea_purchases WHERE idea_id = ?').get(ideaId) as { id: number }).id;
+  };
+
+  const adminGift = await createIdea(admin.id, 'Regalo del admin');
+  const adminGiftPurchaseId = await buy(adminGift.id);
+  const detachedAdminGift = await createIdea(admin.id, 'Regalo desvinculado del admin');
+  const detachedPurchaseId = await buy(detachedAdminGift.id);
+  db.prepare("UPDATE profiles SET name = 'Admin limpieza actualizado' WHERE id = ?").run(admin.id);
+  db.prepare('DELETE FROM gift_ideas WHERE id = ?').run(detachedAdminGift.id);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/profiles/${buyer.id}`, headers: headers(admin.cookie) })).statusCode, 200);
+  db.prepare('INSERT INTO idea_shares (idea_id, profile_id) VALUES (?, ?)').run(adminGift.id, admin.id);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/admin/ideas/orphaned-purchases', headers: headers(admin.cookie) })).json().some((purchase: any) => purchase.title === 'Regalo del admin'), false);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/ideas/orphaned-purchases/${detachedPurchaseId}`, headers: headers(admin.cookie) })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/ideas/orphaned-purchases/${adminGiftPurchaseId}`, headers: headers(admin.cookie) })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: '/api/ideas/shared', headers: headers(admin.cookie) })).json().some((idea: any) => idea.id === adminGift.id), false);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${adminGift.id}/claim`, headers: headers(admin.cookie), payload: {} })).statusCode, 404);
+  const blindCleanup = await app.inject({ method: 'POST', url: '/api/admin/ideas/orphaned-purchases/clean-self', headers: headers(admin.cookie), payload: {} });
+  assert.equal(blindCleanup.statusCode, 200, blindCleanup.body);
+  assert.deepEqual(blindCleanup.json(), { ok: true });
+  assert.equal(db.prepare('SELECT 1 FROM idea_purchases WHERE id = ?').get(adminGiftPurchaseId), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM idea_purchases WHERE id = ?').get(detachedPurchaseId), undefined);
+  assert.ok(db.prepare('SELECT 1 FROM gift_ideas WHERE id = ?').get(adminGift.id));
+
+  const hiddenBuyer = await profile('Comprador oculto eliminado');
+  const hiddenIdea = await createIdea(admin.id, 'Regalo borrado del admin');
+  await app.inject({ method: 'POST', url: `/api/ideas/${hiddenIdea.id}/claim`, headers: headers(hiddenBuyer.cookie), payload: {} });
+  await app.inject({ method: 'POST', url: `/api/ideas/${hiddenIdea.id}/purchase`, headers: headers(hiddenBuyer.cookie), payload: {} });
+  await app.inject({ method: 'DELETE', url: `/api/ideas/${hiddenIdea.id}`, headers: headers(author.cookie) });
+  await app.inject({ method: 'DELETE', url: `/api/admin/profiles/${hiddenBuyer.id}`, headers: headers(admin.cookie) });
+  await app.inject({ method: 'POST', url: '/api/admin/ideas/orphaned-purchases/clean-self', headers: headers(admin.cookie), payload: {} });
+  assert.equal(db.prepare('SELECT 1 FROM gift_ideas WHERE id = ?').get(hiddenIdea.id), undefined);
+
+  const otherBuyer = await profile('Otro comprador eliminado');
+  const otherIdeaResponse = await app.inject({ method: 'POST', url: `/api/profiles/${recipient.id}/ideas`, headers: headers(author.cookie), payload: { title: 'Regalo para limpiar', sharedWithProfileIds: [otherBuyer.id] } });
+  assert.equal(otherIdeaResponse.statusCode, 201, otherIdeaResponse.body);
+  const otherIdea = otherIdeaResponse.json();
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${otherIdea.id}/claim`, headers: headers(otherBuyer.cookie), payload: {} })).statusCode, 201);
+  assert.equal((await app.inject({ method: 'POST', url: `/api/ideas/${otherIdea.id}/purchase`, headers: headers(otherBuyer.cookie), payload: {} })).statusCode, 201);
+  const otherPurchaseId = (db.prepare('SELECT id FROM idea_purchases WHERE idea_id = ?').get(otherIdea.id) as { id: number }).id;
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/ideas/${otherIdea.id}`, headers: headers(author.cookie) })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/profiles/${otherBuyer.id}`, headers: headers(admin.cookie) })).statusCode, 200);
+
+  assert.equal((await app.inject({ method: 'GET', url: '/api/admin/ideas/orphaned-purchases', headers: headers(author.cookie) })).statusCode, 403);
+  const orphaned = await app.inject({ method: 'GET', url: '/api/admin/ideas/orphaned-purchases', headers: headers(admin.cookie) });
+  assert.equal(orphaned.statusCode, 200, orphaned.body);
+  assert.deepEqual(orphaned.json().map((purchase: any) => purchase.id), [otherPurchaseId]);
+  assert.equal(orphaned.json()[0].buyerName, 'Otro comprador eliminado');
+  assert.equal(orphaned.json()[0].deletedAt !== null, true);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/ideas/orphaned-purchases/${otherPurchaseId}`, headers: headers(author.cookie) })).statusCode, 403);
+  assert.equal((await app.inject({ method: 'DELETE', url: `/api/admin/ideas/orphaned-purchases/${otherPurchaseId}`, headers: headers(admin.cookie) })).statusCode, 200);
+  assert.equal(db.prepare('SELECT 1 FROM idea_purchases WHERE id = ?').get(otherPurchaseId), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM gift_ideas WHERE id = ?').get(otherIdea.id), undefined);
 });
 
 test('categories are suggested globally in lowercase without case-only duplicates', async () => {

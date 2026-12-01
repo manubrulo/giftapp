@@ -1,6 +1,6 @@
 {
   "name": "regalos",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "private": true,
   "scripts": {
@@ -8,6 +8,7 @@
     "dev:server": "tsx watch src/server/index.ts",
     "dev:web": "vite",
     "probe:scrape": "tsx scripts/probe-scrape.ts",
+    "clean:orphaned-idea-purchases": "tsx scripts/clean-orphaned-idea-purchases.ts",
     "build": "vite build",
     "start": "tsx src/server/index.ts",
     "typecheck": "tsc --noEmit",

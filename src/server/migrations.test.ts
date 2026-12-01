@@ -17,13 +17,18 @@ test('fresh database migrates to the image target and repeat startup is a no-op'
   assert.equal(runMigrations(db, logger), TARGET_SCHEMA_REVISION);
   assert.equal(runMigrations(db, logger), TARGET_SCHEMA_REVISION);
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profiles'").get());
-  assert.equal(events.filter(event => event === 'Applying database migration').length, 6);
+  assert.equal(events.filter(event => event === 'Applying database migration').length, 7);
   assert.ok(events.includes('Database schema is current'));
   assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'item_purchases'").get());
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idea_shares'").get());
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idea_claims'").get());
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'idea_purchases'").get());
+  assert.ok((db.prepare('PRAGMA table_info(idea_purchases)').all() as Array<{ name: string }>).some(column => column.name === 'recipient_profile_id'));
   assert.ok((db.prepare('PRAGMA table_info(profiles)').all() as Array<{ name: string }>).some(column => column.name === 'is_managed'));
+  assert.ok((db.prepare('PRAGMA table_info(gift_ideas)').all() as Array<{ name: string }>).some(column => column.name === 'deleted_at'));
+  assert.ok((db.prepare('PRAGMA table_info(notifications)').all() as Array<{ name: string }>).some(column => column.name === 'entity_type'));
   db.close();
 });
-
 test('rejects unknown and newer database revisions without changing them', () => {
   for (const [revision, message] of [['unrecognized', /Unknown database revision/], ['9999_future', /newer than this image target/]] as const) {
     const db = memoryDb();
