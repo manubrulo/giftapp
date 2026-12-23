@@ -2,6 +2,13 @@
 
 Notable changes to GiftApp are recorded here for each release.
 
+## 0.6.1 (Unreleased)
+
+### Fixed
+
+- Group reserved and purchased gifts once per recipient and omit bought gifts from reservations.
+- Use the gear emoji for the settings button.
+
 ## 0.6.0 (Unreleased)
 
 ### Changed

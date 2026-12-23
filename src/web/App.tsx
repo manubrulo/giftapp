@@ -22,6 +22,7 @@ type Item = {
 type PurchasedItem = Item & { purchaseType?: 'wish' | 'idea'; ownerName?: string; ownerAvatar?: string; recipientName?: string; ideaCreatorName?: string; purchasedAt?: string };
 type ItemDraft = { title: string; url: string; imagePath: string; price: string; currency: string; rating: number; notes: string; labels: string[] };
 type GiftIdea = { id: number; recipientProfileId: number | null; recipientName: string; title: string; url: string | null; imagePath: string | null; price: number | null; currency: string; notes: string | null; labels: Label[]; sharedWith?: ShareProfile[]; sharedBy?: SharedBy; reservedBy?: { id: number; name: string; avatar: string } | null; boughtAt?: string | null; boughtBy?: { name: string; avatar: string } | null; ownerDeleted?: boolean; deletedByOwnerName?: string | null };
+type ReservedGift = { item: Item | GiftIdea; type: 'wish' | 'idea'; recipient: string; recipientId: number };
 const AVATARS = [
   '🙂', '😎', '😍', '🤓', '🥳', '🤖', '👻', '🐶', '🐱', '🐼', '🦊', '🐸', '🦄', '🌸', '🚀', '🎧',
 ];
@@ -225,7 +226,7 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
   return <Shell>
     <header className="home-header mb-8 flex flex-wrap items-center justify-between gap-4">
       <div><p className="text-sm opacity-70">Regalos</p><h1 className="text-3xl font-bold tracking-tight">{me.avatar} {me.name}{me.role === 'admin' && <span className="ml-2 rounded-full bg-moss px-2 py-1 align-middle text-xs">Admin</span>}</h1></div>
-      <div className="home-actions flex items-center gap-2"><button type="button" className="settings-icon-button rounded-xl bg-moss p-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ribbon" onClick={() => setSettingsOpen(true)} aria-label="Ajustes" title="Ajustes"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-6"><path strokeLinecap="round" strokeLinejoin="round" d="M10.3 2.8h3.4l.5 2a7.5 7.5 0 0 1 1.7 1l1.9-.7 1.7 3-1.4 1.5a7.3 7.3 0 0 1 0 2l1.4 1.5-1.7 3-1.9-.7a7.5 7.5 0 0 1-1.7 1l-.5 2h-3.4l-.5-2a7.5 7.5 0 0 1-1.7-1l-1.9.7-1.7-3 1.4-1.5a7.3 7.3 0 0 1 0-2L4.5 8.1l1.7-3 1.9.7a7.5 7.5 0 0 1 1.7-1l.5-2Z"/><circle cx="12" cy="10.6" r="2.6"/></svg></button><button className={`${btn} bg-moss`} onClick={onLogout}>Cambiar de perfil</button></div>
+      <div className="home-actions flex items-center gap-2"><button type="button" className="settings-icon-button rounded-xl bg-moss p-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ribbon" onClick={() => setSettingsOpen(true)} aria-label="Ajustes" title="Ajustes"><span aria-hidden="true" className="text-2xl leading-none">⚙️</span></button><button className={`${btn} bg-moss`} onClick={onLogout}>Cambiar de perfil</button></div>
     </header>
     {notices.length > 0 && <section aria-label="Avisos" className="mb-6 space-y-2">{notices.map(notice => <div key={notice.id} role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-700/20 bg-amber-100 p-4 text-amber-950"><p>{notice.deletedBy} ha eliminado «{notice.itemTitle}» {notice.entityType === 'idea' ? 'de sus ideas.' : 'de su lista.'}</p><button className={`${btn} bg-paper`} onClick={() => dismissNotice(notice)}>Descartar</button></div>)}</section>}
     <nav aria-label="Listas" className="mb-7 flex gap-2 overflow-x-auto pb-2">
@@ -372,7 +373,8 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
 
 function MyGiftsSection({ me, onItemsChanged }: { me: Profile; onItemsChanged: () => void }) {
   const [items, setItems] = useState<PurchasedItem[]>([]);
-  const [reserved, setReserved] = useState<Array<{ item: Item | GiftIdea; type: 'wish' | 'idea'; recipient: string }>>([]);
+  const [reserved, setReserved] = useState<ReservedGift[]>([]);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const load = async () => {
@@ -382,14 +384,15 @@ function MyGiftsSection({ me, onItemsChanged }: { me: Profile; onItemsChanged: (
         api<PurchasedItem[]>('/purchases/mine'), api<Profile[]>('/profiles/visible'),
       ]);
       const others = profiles.filter(profile => profile.id !== me.id);
+      setProfiles(profiles);
       const lists = await Promise.all(others.map(async profile => {
         const [wishes, ideas] = await Promise.all([
           api<Item[]>(`/profiles/${profile.id}/items`),
           me.isManaged ? Promise.resolve([] as GiftIdea[]) : api<GiftIdea[]>(`/profiles/${profile.id}/ideas`).catch(() => [] as GiftIdea[]),
         ]);
         return [
-          ...wishes.filter(item => item.reservedBy?.id === me.id).map(item => ({ item, type: 'wish' as const, recipient: profile.name })),
-          ...ideas.filter(idea => idea.reservedBy?.id === me.id).map(item => ({ item, type: 'idea' as const, recipient: item.recipientName || profile.name })),
+          ...wishes.filter(item => item.reservedBy?.id === me.id && !item.boughtAt).map(item => ({ item, type: 'wish' as const, recipient: profile.name, recipientId: profile.id })),
+          ...ideas.filter(idea => idea.reservedBy?.id === me.id && !idea.boughtAt).map(item => ({ item, type: 'idea' as const, recipient: item.recipientName || profile.name, recipientId: item.recipientProfileId ?? profile.id })),
         ];
       }));
       setItems(bought); setReserved(lists.flat());
@@ -416,25 +419,29 @@ function MyGiftsSection({ me, onItemsChanged }: { me: Profile; onItemsChanged: (
       onItemsChanged();
     } catch (e) { setError(errorText(e)); }
   };
-  const purchasedGroups = Object.entries(items.reduce<Record<string, PurchasedItem[]>>((groups, item) => {
-    const recipient = item.purchaseType === 'idea' ? item.recipientName || 'Destinatario' : item.ownerName || 'Destinatario';
-    (groups[recipient] ??= []).push(item); return groups;
-  }, {}));
-  const reservedGroups = Object.entries(reserved.reduce<Record<string, typeof reserved>>((groups, entry) => {
-    (groups[entry.recipient] ??= []).push(entry); return groups;
-  }, {}));
+  const groups = new Map<string, { key: string; recipient: string; reserved: ReservedGift[]; purchased: PurchasedItem[] }>();
+  const groupFor = (id: number | null | undefined, name: string) => {
+    const normalizedName = name.trim().toLocaleLowerCase('es');
+    const profileId = id ?? profiles.find(profile => profile.name.trim().toLocaleLowerCase('es') === normalizedName)?.id;
+    const key = profileId != null ? `profile:${profileId}` : `name:${normalizedName}`;
+    let group = groups.get(key);
+    if (!group) { group = { key, recipient: name || 'Destinatario', reserved: [], purchased: [] }; groups.set(key, group); }
+    return group;
+  };
+  for (const entry of reserved) groupFor(entry.recipientId, entry.recipient).reserved.push(entry);
+  for (const item of items) {
+    const recipientId = item.purchaseType === 'idea' ? undefined : item.profileId;
+    groupFor(recipientId, item.purchaseType === 'idea' ? item.recipientName || 'Destinatario' : item.ownerName || 'Destinatario').purchased.push(item);
+  }
+  const recipientGroups = [...groups.values()];
   return <section aria-labelledby="my-gifts-title" className="mt-8 border-t border-ink/15 pt-6">
     <h3 id="my-gifts-title" className="text-lg font-bold">Mis regalos</h3>
     <p className="mb-4 text-sm opacity-70">Tus regalos reservados y los que ya has comprado, agrupados por destinatario.</p>
     {error && <p role="alert" className="mb-3 rounded-xl bg-ribbon/10 p-3 text-ribbon">{error}</p>}
-    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : <div className="space-y-5">
-      <section aria-labelledby="reserved-gifts-heading"><h4 id="reserved-gifts-heading" className="mb-2 font-bold">Me los he pedido</h4>
-        {reservedGroups.length === 0 ? <p className="rounded-xl bg-moss p-3 text-sm opacity-70">No tienes regalos reservados.</p> : <div className="space-y-3">{reservedGroups.map(([recipient, entries]) => <section key={recipient} className="rounded-xl bg-moss p-3"><h5 className="mb-2 font-semibold">{recipient}</h5><ul className="space-y-2">{entries.map(entry => <li key={`${entry.type}-${entry.item.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-paper p-3"><div><p className="font-semibold">{entry.item.title}</p><p className="text-sm opacity-70">{entry.type === 'idea' ? 'Idea' : 'Deseo'}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void cancelReservation(entry)}>Quitar reserva</button></li>)}</ul></section>)}</div>}
-      </section>
-      <section aria-labelledby="purchased-gifts-heading"><h4 id="purchased-gifts-heading" className="mb-2 font-bold">Comprados</h4>
-        {purchasedGroups.length === 0 ? <p className="rounded-xl bg-moss p-3 text-sm opacity-70">Aún no has marcado regalos como comprados.</p> : <div className="space-y-3">{purchasedGroups.map(([recipient, entries]) => <section key={recipient} className="rounded-xl bg-moss p-3"><h5 className="mb-2 font-semibold">{recipient}</h5><ul className="space-y-2">{entries.map(item => <li key={`${item.purchaseType ?? 'wish'}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-paper p-3"><div><p className="font-semibold">{item.ownerAvatar ?? '🎁'} {item.title}</p><p className="text-sm opacity-70">{item.purchaseType === 'idea' ? `Idea de ${item.ideaCreatorName}` : 'Deseo'}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName || 'su autor'}` : ''}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void revert(item)}>Revertir compra</button></li>)}</ul></section>)}</div>}
-      </section>
-    </div>}
+    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : recipientGroups.length === 0 ? <p className="rounded-xl bg-moss p-3 text-sm opacity-70">Aún no tienes regalos reservados ni comprados.</p> : <div className="space-y-3">{recipientGroups.map(group => <section key={group.key} className="rounded-xl bg-moss p-4"><h4 className="mb-3 text-lg font-bold">{group.recipient}</h4>
+      {group.reserved.length > 0 && <div className="mb-3"><h5 className="mb-2 font-semibold">Pedidos</h5><ul className="space-y-2">{group.reserved.map(entry => <li key={`${entry.type}-${entry.item.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-paper p-3"><div><p className="font-semibold">{entry.item.title}</p><p className="text-sm opacity-70">{entry.type === 'idea' ? 'Idea' : 'Deseo'}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void cancelReservation(entry)}>Quitar reserva</button></li>)}</ul></div>}
+      {group.purchased.length > 0 && <div><h5 className="mb-2 font-semibold">Comprados</h5><ul className="space-y-2">{group.purchased.map(item => <li key={`${item.purchaseType ?? 'wish'}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-paper p-3"><div><p className="font-semibold">{item.ownerAvatar ?? '🎁'} {item.title}</p><p className="text-sm opacity-70">{item.purchaseType === 'idea' ? `Idea de ${item.ideaCreatorName}` : 'Deseo'}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName || 'su autor'}` : ''}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void revert(item)}>Revertir compra</button></li>)}</ul></div>}
+    </section>)}</div>}
   </section>;
 }
 
