@@ -22,6 +22,7 @@ button { touch-action: manipulation; }
 .item-card-image { flex: 0 0 auto; height: clamp(14rem, 32vw, 20rem); background: white; overflow: hidden; }
 .item-card-image img { height: 100%; }
 .item-card-content { height: auto; min-height: 0; flex: 1 0 auto; overflow: visible; }
+details[open] > summary .details-chevron { transform: rotate(180deg); }
 
 @media (max-width: 48rem) {
   .app-shell { padding-inline: max(1rem, env(safe-area-inset-left)) max(1rem, env(safe-area-inset-right)); }
@@ -29,7 +30,8 @@ button { touch-action: manipulation; }
   .home-header > div:first-child { min-width: 0; }
   .home-header h1 { font-size: clamp(1.75rem, 7vw, 2.25rem); overflow-wrap: anywhere; }
   .home-actions, .home-list-actions { width: 100%; }
-  .home-actions > button, .home-list-actions > button { flex: 1 1 9rem; }
+  .home-actions > button:not(.settings-icon-button), .home-list-actions > button { flex: 1 1 9rem; }
+  .settings-icon-button { flex: 0 0 auto; }
   .home-summary { align-items: stretch; }
   .home-summary > div:first-child { min-width: 0; }
   .home-summary h2 { font-size: clamp(1.5rem, 6vw, 2rem); }

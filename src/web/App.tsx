@@ -225,7 +225,7 @@ function Home({ me, onMeUpdated, onLogout }: { me: Profile; onMeUpdated: (p: Pro
   return <Shell>
     <header className="home-header mb-8 flex flex-wrap items-center justify-between gap-4">
       <div><p className="text-sm opacity-70">Regalos</p><h1 className="text-3xl font-bold tracking-tight">{me.avatar} {me.name}{me.role === 'admin' && <span className="ml-2 rounded-full bg-moss px-2 py-1 align-middle text-xs">Admin</span>}</h1></div>
-      <div className="home-actions flex gap-2"><button className={`${btn} bg-moss`} onClick={() => setSettingsOpen(true)}>Ajustes</button><button className={`${btn} bg-moss`} onClick={onLogout}>Cambiar de perfil</button></div>
+      <div className="home-actions flex items-center gap-2"><button type="button" className="settings-icon-button rounded-xl bg-moss p-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ribbon" onClick={() => setSettingsOpen(true)} aria-label="Ajustes" title="Ajustes"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-6"><path strokeLinecap="round" strokeLinejoin="round" d="M10.3 2.8h3.4l.5 2a7.5 7.5 0 0 1 1.7 1l1.9-.7 1.7 3-1.4 1.5a7.3 7.3 0 0 1 0 2l1.4 1.5-1.7 3-1.9-.7a7.5 7.5 0 0 1-1.7 1l-.5 2h-3.4l-.5-2a7.5 7.5 0 0 1-1.7-1l-1.9.7-1.7-3 1.4-1.5a7.3 7.3 0 0 1 0-2L4.5 8.1l1.7-3 1.9.7a7.5 7.5 0 0 1 1.7-1l.5-2Z"/><circle cx="12" cy="10.6" r="2.6"/></svg></button><button className={`${btn} bg-moss`} onClick={onLogout}>Cambiar de perfil</button></div>
     </header>
     {notices.length > 0 && <section aria-label="Avisos" className="mb-6 space-y-2">{notices.map(notice => <div key={notice.id} role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-700/20 bg-amber-100 p-4 text-amber-950"><p>{notice.deletedBy} ha eliminado «{notice.itemTitle}» {notice.entityType === 'idea' ? 'de sus ideas.' : 'de su lista.'}</p><button className={`${btn} bg-paper`} onClick={() => dismissNotice(notice)}>Descartar</button></div>)}</section>}
     <nav aria-label="Listas" className="mb-7 flex gap-2 overflow-x-auto pb-2">
@@ -332,7 +332,7 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
       <div className="mb-5 flex items-center justify-between gap-3"><h2 id="settings-title" className="text-2xl font-bold">Ajustes</h2><button className={`${btn} bg-moss`} onClick={onClose} aria-label="Cerrar">×</button></div>
       <nav aria-label="Categorías de ajustes" className="mb-5 flex gap-2 border-b border-ink/15">
         <button type="button" className={`border-b-2 px-3 py-2 font-semibold ${settingsSection === 'profile' ? 'border-ribbon text-ink' : 'border-transparent opacity-60'}`} aria-pressed={settingsSection === 'profile'} onClick={() => setSettingsSection('profile')}>Perfil</button>
-        <button type="button" className={`border-b-2 px-3 py-2 font-semibold ${settingsSection === 'purchases' ? 'border-ribbon text-ink' : 'border-transparent opacity-60'}`} aria-pressed={settingsSection === 'purchases'} onClick={() => setSettingsSection('purchases')}>Regalos comprados</button>
+        <button type="button" className={`border-b-2 px-3 py-2 font-semibold ${settingsSection === 'purchases' ? 'border-ribbon text-ink' : 'border-transparent opacity-60'}`} aria-pressed={settingsSection === 'purchases'} onClick={() => setSettingsSection('purchases')}>Mis regalos</button>
       </nav>
       {settingsSection === 'profile' && <>
       <form onSubmit={saveProfile} className="space-y-4">
@@ -351,7 +351,7 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
         <div className="flex flex-wrap gap-2"><button type="button" className={`${btn} bg-moss`} onClick={() => void exportWishlist('csv')}>Descargar CSV</button><button type="button" className={`${btn} bg-moss`} onClick={() => void exportWishlist('yaml')}>Descargar YAML</button></div>
       </section>
       </>}
-      {settingsSection === 'purchases' && <PurchasedGiftsSection onItemsChanged={onPurchasesChanged} />}
+      {settingsSection === 'purchases' && <MyGiftsSection me={me} onItemsChanged={onPurchasesChanged} />}
       {settingsSection === 'profile' && me.role === 'admin' && <section className="mt-8 border-t border-ink/15 pt-6">
         <nav aria-label="Administración" className="mb-5 flex gap-2 border-b border-ink/15">
           <button type="button" className={`border-b-2 px-3 py-2 font-semibold ${adminSection === 'users' ? 'border-ribbon text-ink' : 'border-transparent opacity-60'}`} aria-pressed={adminSection === 'users'} onClick={() => setAdminSection('users')}>Usuarios</button>
@@ -359,7 +359,7 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
         </nav>
         {adminLoading ? <p role="status">Cargando…</p> : adminSection === 'users' ? <section aria-labelledby="users-section-title">
           <div className="mb-3"><h3 id="users-section-title" className="text-lg font-bold">Administrar usuarios</h3><p className="text-sm opacity-70">Gestiona perfiles y asigna cada usuario a una o más familias.</p></div>
-          <div className="space-y-3">{adminProfiles.map(profile => <AdminProfileRow key={profile.id} profile={profile} families={families} self={profile.id === me.id} onSave={changes => updateAdminProfile(profile.id, changes)} onDelete={() => removeProfile(profile)} />)}</div>
+          <AdminProfilesList profiles={adminProfiles} families={families} meId={me.id} onSave={updateAdminProfile} onDelete={removeProfile} />
         </section> : <section aria-labelledby="families-section-title">
           <div className="mb-3"><h3 id="families-section-title" className="text-lg font-bold">Administrar familias</h3><p className="text-sm opacity-70">Cada perfil solo puede ver las listas de perfiles que comparten al menos una familia.</p></div>
           <FamilyManager families={families} profiles={adminProfiles} onChanged={reloadFamilies} onError={setError} />
@@ -370,16 +370,35 @@ function SettingsDialog({ me, onClose, onMeUpdated, onProfilesChanged, onPurchas
   </div>;
 }
 
-function PurchasedGiftsSection({ onItemsChanged }: { onItemsChanged: () => void }) {
+function MyGiftsSection({ me, onItemsChanged }: { me: Profile; onItemsChanged: () => void }) {
   const [items, setItems] = useState<PurchasedItem[]>([]);
+  const [reserved, setReserved] = useState<Array<{ item: Item | GiftIdea; type: 'wish' | 'idea'; recipient: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const load = async () => {
+    setLoading(true); setError('');
+    try {
+      const [bought, profiles] = await Promise.all([
+        api<PurchasedItem[]>('/purchases/mine'), api<Profile[]>('/profiles/visible'),
+      ]);
+      const others = profiles.filter(profile => profile.id !== me.id);
+      const lists = await Promise.all(others.map(async profile => {
+        const [wishes, ideas] = await Promise.all([
+          api<Item[]>(`/profiles/${profile.id}/items`),
+          me.isManaged ? Promise.resolve([] as GiftIdea[]) : api<GiftIdea[]>(`/profiles/${profile.id}/ideas`).catch(() => [] as GiftIdea[]),
+        ]);
+        return [
+          ...wishes.filter(item => item.reservedBy?.id === me.id).map(item => ({ item, type: 'wish' as const, recipient: profile.name })),
+          ...ideas.filter(idea => idea.reservedBy?.id === me.id).map(item => ({ item, type: 'idea' as const, recipient: item.recipientName || profile.name })),
+        ];
+      }));
+      setItems(bought); setReserved(lists.flat());
+    } catch (e) { setError(errorText(e)); }
+    finally { setLoading(false); }
+  };
   useEffect(() => {
-    let live = true;
-    api<PurchasedItem[]>('/purchases/mine').then(data => { if (live) setItems(data); })
-      .catch(e => { if (live) setError(errorText(e)); }).finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, []);
+    void load();
+  }, [me.id, me.isManaged]);
   const revert = async (item: PurchasedItem) => {
     if (!window.confirm(`¿Revertir la compra de «${item.title}»? Se quitará la reserva${item.ownerDeleted ? ' y el regalo eliminado desaparecerá del historial' : ''}.`)) return;
     setError('');
@@ -389,14 +408,33 @@ function PurchasedGiftsSection({ onItemsChanged }: { onItemsChanged: () => void 
       onItemsChanged();
     } catch (e) { setError(errorText(e)); }
   };
-  return <section aria-labelledby="purchased-gifts-title" className="mt-8 border-t border-ink/15 pt-6">
-    <h3 id="purchased-gifts-title" className="text-lg font-bold">Regalos comprados</h3>
-    <p className="mb-3 text-sm opacity-70">Puedes revertir una compra desde aquí. Al hacerlo, se libera la reserva.</p>
+  const cancelReservation = async (entry: typeof reserved[number]) => {
+    setError('');
+    try {
+      await api(entry.type === 'idea' ? `/ideas/${entry.item.id}/claim` : `/items/${entry.item.id}/claim`, undefined, 'DELETE');
+      setReserved(current => current.filter(candidate => !(candidate.type === entry.type && candidate.item.id === entry.item.id)));
+      onItemsChanged();
+    } catch (e) { setError(errorText(e)); }
+  };
+  const purchasedGroups = Object.entries(items.reduce<Record<string, PurchasedItem[]>>((groups, item) => {
+    const recipient = item.purchaseType === 'idea' ? item.recipientName || 'Destinatario' : item.ownerName || 'Destinatario';
+    (groups[recipient] ??= []).push(item); return groups;
+  }, {}));
+  const reservedGroups = Object.entries(reserved.reduce<Record<string, typeof reserved>>((groups, entry) => {
+    (groups[entry.recipient] ??= []).push(entry); return groups;
+  }, {}));
+  return <section aria-labelledby="my-gifts-title" className="mt-8 border-t border-ink/15 pt-6">
+    <h3 id="my-gifts-title" className="text-lg font-bold">Mis regalos</h3>
+    <p className="mb-4 text-sm opacity-70">Tus regalos reservados y los que ya has comprado, agrupados por destinatario.</p>
     {error && <p role="alert" className="mb-3 rounded-xl bg-ribbon/10 p-3 text-ribbon">{error}</p>}
-    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : items.length === 0 ? <p className="py-3 opacity-70">Aún no has marcado regalos como comprados.</p> : <ul className="space-y-2">{items.map(item => <li key={`${item.purchaseType ?? 'wish'}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-moss p-3">
-      <div><p className="font-semibold">{item.ownerAvatar ?? '🎁'} {item.title}</p><p className="text-sm opacity-70">{item.purchaseType === 'idea' ? `Para ${item.recipientName} · Idea de ${item.ideaCreatorName}` : `Para ${item.ownerName}`}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName || 'su autor'}` : ''}</p></div>
-      <button type="button" className={`${btn} bg-paper`} onClick={() => void revert(item)}>Revertir compra</button>
-    </li>)}</ul>}
+    {loading ? <p role="status" className="py-3 opacity-70">Cargando…</p> : <div className="space-y-5">
+      <section aria-labelledby="reserved-gifts-heading"><h4 id="reserved-gifts-heading" className="mb-2 font-bold">Me los he pedido</h4>
+        {reservedGroups.length === 0 ? <p className="rounded-xl bg-moss p-3 text-sm opacity-70">No tienes regalos reservados.</p> : <div className="space-y-3">{reservedGroups.map(([recipient, entries]) => <section key={recipient} className="rounded-xl bg-moss p-3"><h5 className="mb-2 font-semibold">{recipient}</h5><ul className="space-y-2">{entries.map(entry => <li key={`${entry.type}-${entry.item.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-paper p-3"><div><p className="font-semibold">{entry.item.title}</p><p className="text-sm opacity-70">{entry.type === 'idea' ? 'Idea' : 'Deseo'}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void cancelReservation(entry)}>Quitar reserva</button></li>)}</ul></section>)}</div>}
+      </section>
+      <section aria-labelledby="purchased-gifts-heading"><h4 id="purchased-gifts-heading" className="mb-2 font-bold">Comprados</h4>
+        {purchasedGroups.length === 0 ? <p className="rounded-xl bg-moss p-3 text-sm opacity-70">Aún no has marcado regalos como comprados.</p> : <div className="space-y-3">{purchasedGroups.map(([recipient, entries]) => <section key={recipient} className="rounded-xl bg-moss p-3"><h5 className="mb-2 font-semibold">{recipient}</h5><ul className="space-y-2">{entries.map(item => <li key={`${item.purchaseType ?? 'wish'}-${item.id}`} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-paper p-3"><div><p className="font-semibold">{item.ownerAvatar ?? '🎁'} {item.title}</p><p className="text-sm opacity-70">{item.purchaseType === 'idea' ? `Idea de ${item.ideaCreatorName}` : 'Deseo'}{item.ownerDeleted ? ` · Eliminado por ${item.deletedByOwnerName || item.ownerName || 'su autor'}` : ''}</p></div><button type="button" className={`${btn} bg-white`} onClick={() => void revert(item)}>Revertir compra</button></li>)}</ul></section>)}</div>}
+      </section>
+    </div>}
   </section>;
 }
 
@@ -441,6 +479,21 @@ function FamilyRow({ family, profiles, onChanged, onError, onDelete }: {
     <div className="flex flex-wrap items-center gap-2"><input className={`${input} min-w-48 flex-1`} aria-label={`Nombre de ${family.name}`} value={name} onChange={event => setName(event.target.value)} maxLength={60} required /><button className={`${btn} bg-moss`} disabled={saving}>{saving ? 'Guardando…' : 'Guardar familia'}</button><button type="button" className="px-2 text-sm text-ribbon underline" onClick={onDelete}>Eliminar</button></div>
     <fieldset className="mt-3"><legend className="mb-2 text-sm font-semibold">Miembros</legend><div className="grid gap-2 sm:grid-cols-2">{profiles.map(profile => <label key={profile.id} className="flex items-center gap-2 rounded-lg bg-white/70 px-3 py-2"><input type="checkbox" checked={profileIds.includes(profile.id)} onChange={event => setProfileIds(ids => event.target.checked ? [...ids, profile.id] : ids.filter(id => id !== profile.id))} />{profile.avatar} {profile.name}</label>)}</div></fieldset>
   </form>;
+}
+
+function AdminProfilesList({ profiles, families, meId, onSave, onDelete }: {
+  profiles: AdminProfile[]; families: Family[]; meId: number;
+  onSave: (profileId: number, changes: Record<string, unknown>) => void; onDelete: (profile: AdminProfile) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const filtered = profiles.filter(profile => profile.name.toLocaleLowerCase('es').includes(query.trim().toLocaleLowerCase('es')));
+  return <div>
+    <label className="mb-3 block"><span className="sr-only">Buscar usuario</span><input className={input} value={query} onChange={event => setQuery(event.target.value)} placeholder="Escribe un nombre" aria-label="Buscar usuario" /></label>
+    {filtered.length ? <div className="space-y-2">{filtered.map(profile => <details key={profile.id} className="rounded-xl border border-ink/15 bg-white/40">
+      <summary className="cursor-pointer list-none rounded-xl px-4 py-3 font-semibold focus-visible:outline-2 focus-visible:outline-ribbon"><span className="mr-2 inline-block transition-transform details-chevron">⌄</span>{profile.avatar} {profile.name} <span className="text-sm font-normal opacity-65">· {profile.itemCount} deseos</span></summary>
+      <div className="px-3 pb-3"><AdminProfileRow profile={profile} families={families} self={profile.id === meId} onSave={changes => onSave(profile.id, changes)} onDelete={() => onDelete(profile)} /></div>
+    </details>)}</div> : <p className="rounded-xl bg-moss p-3 text-sm opacity-70">No se encontraron usuarios.</p>}
+  </div>;
 }
 
 function AdminProfileRow({ profile, families, self, onSave, onDelete }: {
