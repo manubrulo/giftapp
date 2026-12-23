@@ -2,6 +2,13 @@
 
 Notable changes to GiftApp are recorded here for each release.
 
+## 0.6.0 (Unreleased)
+
+### Changed
+
+- Reworked the settings entry as an icon button and made admin user controls searchable and collapsible.
+- Added a recipient-grouped summary of reserved and purchased gifts.
+
 ## 0.5.0 (Unreleased)
 
 ### Added
